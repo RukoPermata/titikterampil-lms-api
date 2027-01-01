@@ -18,6 +18,8 @@ import { GradingController } from './modules/grading/grading.controller';
 import { GradingService } from './modules/grading/grading.service';
 import { PaymentsController } from './modules/payments/payments.controller';
 import { PaymentsService } from './modules/payments/payments.service';
+import { TransactionsController } from './modules/payments/transactions.controller';
+import { TransactionsService } from './modules/payments/transactions.service';
 import { VouchersController } from './modules/payments/vouchers.controller';
 import { VouchersService } from './modules/payments/vouchers.service';
 import { QuestionsController } from './modules/questions/questions.controller';
@@ -79,7 +81,13 @@ async function createApp(
   sessionByTokenHash: Map<string, Record<string, unknown>>,
   services: Partial<
     Record<
-      'auth' | 'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt',
+      | 'auth'
+      | 'tryouts'
+      | 'questions'
+      | 'vouchers'
+      | 'users'
+      | 'cbt'
+      | 'transactions',
       unknown
     >
   > = {},
@@ -92,6 +100,7 @@ async function createApp(
       QuestionsController,
       VouchersController,
       PaymentsController,
+      TransactionsController,
       AdminSummaryController,
       UsersController,
       CbtController,
@@ -103,6 +112,7 @@ async function createApp(
       { provide: QuestionsService, useValue: services.questions ?? {} },
       { provide: VouchersService, useValue: services.vouchers ?? {} },
       { provide: PaymentsService, useValue: { getModuleInfo: () => ({}) } },
+      { provide: TransactionsService, useValue: services.transactions ?? {} },
       {
         provide: UsersService,
         useValue: services.users ?? { getModuleInfo: () => ({}) },
@@ -184,12 +194,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
 
   async function boot(
     who: { hash: string; role?: string; grade?: string | null },
-    services: Partial<
-      Record<
-        'auth' | 'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt',
-        unknown
-      >
-    > = {},
+    services: Parameters<typeof createApp>[1] = {},
   ) {
     const created = await createApp(sessionFor(who), services);
     app = created.app;
@@ -257,6 +262,88 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       });
       expect([path, response.status]).toEqual([path, 403]);
     }
+  });
+
+  it('peserta tidak boleh mengonfirmasi transaksi atau mengubah status transaksi; admin boleh (#39)', async () => {
+    // Peserta bukan admin: endpoint konfirmasi dan PATCH ditolak 403 sebelum
+    // menyentuh layanan.
+    await boot(STUDENT);
+    for (const [method, path] of [
+      ['POST', `/api/transactions/${VOUCHER_ID}/confirm`],
+      ['PATCH', `/api/transactions/${VOUCHER_ID}`],
+      ['GET', `/api/transactions/${VOUCHER_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: headers(STUDENT),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 403]);
+    }
+
+    // Admin mengonfirmasi transaksi lewat endpoint confirm.
+    const confirm = jest
+      .fn()
+      .mockResolvedValue({ id: VOUCHER_ID, status: 'Berhasil' });
+    const created = await createApp(sessionFor(ADMIN), {
+      transactions: { confirm },
+    });
+    app = created.app;
+    baseUrl = created.baseUrl;
+    const response = await fetch(
+      `${baseUrl}/api/transactions/${VOUCHER_ID}/confirm`,
+      { method: 'POST', headers: headers(ADMIN) },
+    );
+    expect(response.status).toBe(200);
+    expect(confirm).toHaveBeenCalledWith(VOUCHER_ID, {
+      id: VOUCHER_ID,
+      role: 'admin',
+    });
+  });
+
+  it('peserta hanya membaca transaksinya sendiri; admin membaca semua dengan filter (#39)', async () => {
+    const findAll = jest.fn().mockResolvedValue([]);
+    const findMine = jest.fn().mockResolvedValue([]);
+    await boot(STUDENT, { transactions: { findAll, findMine } });
+
+    const response = await fetch(`${baseUrl}/api/transactions`, {
+      headers: headers(STUDENT),
+    });
+    expect(response.status).toBe(200);
+    expect(findMine).toHaveBeenCalledWith(VOUCHER_ID);
+    expect(findAll).not.toHaveBeenCalled();
+
+    // Aplikasi peserta ditutup sebelum aplikasi admin dibuat: dua server
+    // hidup bersamaan tidak perlu, dan `afterEach` hanya menutup yang aktif.
+    await app.close();
+    await boot(ADMIN, { transactions: { findAll, findMine } });
+    const list = await fetch(`${baseUrl}/api/transactions?status=Menunggu`, {
+      headers: headers(ADMIN),
+    });
+    expect(list.status).toBe(200);
+    expect(findAll).toHaveBeenCalledWith({ status: 'Menunggu' });
+  });
+
+  it('peserta boleh membuat transaksi untuk dirinya sendiri tanpa body studentId (#39)', async () => {
+    const create = jest
+      .fn()
+      .mockResolvedValue({ id: VOUCHER_ID, status: 'Menunggu' });
+    const created = await createApp(sessionFor(STUDENT), {
+      transactions: { create },
+    });
+    app = created.app;
+    baseUrl = created.baseUrl;
+
+    const response = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tryoutId: 1, paymentMethod: 'GoPay / QRIS' }),
+    });
+
+    expect(response.status).toBe(201);
+    expect(create).toHaveBeenCalledWith(
+      { tryoutId: 1, paymentMethod: 'GoPay / QRIS' },
+      { id: VOUCHER_ID, role: 'student' },
+    );
   });
 
   it('admin tetap boleh menulis paket, soal, dan voucher', async () => {

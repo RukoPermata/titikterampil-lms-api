@@ -14,6 +14,7 @@ import {
 } from '../../database/schema';
 import type { Exam, Question } from './exam';
 import type { LoadAuthorizedExam, Student, Tx } from './cbt.service';
+import { assertPackageAccess } from '../payments/entitlement';
 
 /** Hanya paket terbit yang boleh diujikan peserta; draf dan arsip tidak terlihat. */
 const PUBLISHED = 'published';
@@ -128,6 +129,11 @@ export class CbtPackageProvider {
       throw new ForbiddenException(
         'Paket ujian tidak tersedia untuk jenjang atau kelas Anda.',
       );
+
+    // Gerbang hak akses paket berbayar (#39): paket gratis langsung terbuka,
+    // paket berbayar terkunci sampai transaksinya `Berhasil`. Pemeriksaan
+    // memakai `tx` yang sama, jadi hak akses dan INSERT snapshot konsisten.
+    await assertPackageAccess(tx, student.id, tryout);
 
     const subtests = await tx
       .select()

@@ -3,6 +3,7 @@ CREATE TYPE "user_role" AS ENUM('student', 'teacher', 'admin');--> statement-bre
 CREATE TYPE "education_level" AS ENUM('SD', 'SMP', 'SMA', 'Umum');--> statement-breakpoint
 CREATE TYPE "grade" AS ENUM('4', '5', '6', '7', '8', '9', '10', '11', '12', 'Gap Year', 'Umum');--> statement-breakpoint
 CREATE TYPE "grading_status" AS ENUM('Perlu Dinilai', 'Selesai');--> statement-breakpoint
+CREATE TYPE "transaction_status" AS ENUM('Menunggu', 'Berhasil', 'Gagal', 'Kedaluwarsa');--> statement-breakpoint
 CREATE TABLE "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"fullname" varchar(255) NOT NULL,
@@ -129,6 +130,22 @@ CREATE TABLE "essay_submissions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "transactions" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+	"student_id" uuid NOT NULL,
+	"tryout_id" integer NOT NULL,
+	"amount" integer NOT NULL,
+	"payment_method" varchar(50),
+	"status" "transaction_status" DEFAULT 'Menunggu'::"transaction_status" NOT NULL,
+	"confirmed_at" timestamp with time zone,
+	"confirmed_by" uuid,
+	"provider" varchar(30),
+	"external_id" varchar(255),
+	"note" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "question_subtests" (
 	"id" serial PRIMARY KEY,
 	"question_id" integer NOT NULL,
@@ -155,6 +172,8 @@ CREATE INDEX "sessions_user_id_idx" ON "sessions" ("user_id");--> statement-brea
 CREATE UNIQUE INDEX "cbt_active_student_tryout" ON "cbt_attempts" ("student_id","tryout_id") WHERE "submitted_at" is null;--> statement-breakpoint
 CREATE INDEX "cbt_student_history" ON "cbt_attempts" ("student_id","started_at");--> statement-breakpoint
 CREATE INDEX "cbt_tryout_level" ON "cbt_attempts" ("tryout_id","level");--> statement-breakpoint
+CREATE INDEX "transactions_student_tryout" ON "transactions" ("student_id","tryout_id");--> statement-breakpoint
+CREATE INDEX "transactions_status" ON "transactions" ("status");--> statement-breakpoint
 ALTER TABLE "student_profiles" ADD CONSTRAINT "student_profiles_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "auth_otp_challenges" ADD CONSTRAINT "auth_otp_challenges_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -162,5 +181,8 @@ ALTER TABLE "tryout_subtests" ADD CONSTRAINT "tryout_subtests_tryout_id_tryouts_
 ALTER TABLE "essay_submissions" ADD CONSTRAINT "essay_submissions_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "essay_submissions" ADD CONSTRAINT "essay_submissions_tryout_id_tryouts_id_fkey" FOREIGN KEY ("tryout_id") REFERENCES "tryouts"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "essay_submissions" ADD CONSTRAINT "essay_submissions_graded_by_users_id_fkey" FOREIGN KEY ("graded_by") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "transactions" ADD CONSTRAINT "transactions_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "transactions" ADD CONSTRAINT "transactions_tryout_id_tryouts_id_fkey" FOREIGN KEY ("tryout_id") REFERENCES "tryouts"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "transactions" ADD CONSTRAINT "transactions_confirmed_by_users_id_fkey" FOREIGN KEY ("confirmed_by") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "question_subtests" ADD CONSTRAINT "question_subtests_question_id_questions_id_fkey" FOREIGN KEY ("question_id") REFERENCES "questions"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "question_subtests" ADD CONSTRAINT "question_subtests_subtest_id_tryout_subtests_id_fkey" FOREIGN KEY ("subtest_id") REFERENCES "tryout_subtests"("id") ON DELETE CASCADE;

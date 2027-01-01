@@ -19,6 +19,10 @@ Setiap mutasi mengembalikan revisi terbaru. Pada `409` baca ulang percobaan; jan
 
 Penyedia `CbtPackageProvider` (`cbt-package.provider.ts`), dipasang di `CbtModule` lewat `useFactory` yang mengikat metode `loadAuthorizedExam` (token-nya bertipe fungsi murni, jadi instance kelas tidak bisa memenuhinya lewat `implements`). Ia membaca paket `published` + jenjang/kelas siswa (ADR-0002 `matchStudentToClass`), menyusun section per subtes terurut `sort_order` lalu soal per subtes lewat `question_subtests`, dan meneruskan tipe soal bank apa adanya ke snapshot. `timer` masih `'package'` dan `maxAttempts` `null` karena belum ada kolomnya. Paket tanpa subtes ditolak `409`, paket yang belum terbit atau tidak ada `404`, dan jenjang/kelas peserta yang tidak cocok `403`; tidak ada lagi `503`. Peserta yang belum onboarding (tanpa baris profil) juga mendapat `403`.
 
+## Gerbang paket berbayar (#39)
+
+Paket berbayar (`isFree` false atau `price` > 0) terkunci sampai transaksinya berstatus `Berhasil`; paket gratis selalu terbuka. Aturannya tinggal di `src/modules/payments/entitlement.ts` (`assertPackageAccess`), dan `CbtPackageProvider.loadAuthorizedExam` memanggilnya setelah cek jenjang/kelas dengan `tx` yang sama — jadi paket berbayar yang belum dikonfirmasi mendapat `403 Paket berbayar belum dibayar. Transaksi untuk paket ini belum dikonfirmasi.` **sebelum** baris `cbt_attempts` dibuat, dan percobaan tidak pernah menjadi bisa dimulai. Konfirmasi manual admin lewat `POST /api/transactions/:id/confirm` mengubah transaksi menjadi `Berhasil` dan paket langsung dapat dimulai; gateway nanti cukup mengubah kolom status yang sama. Detail model transaksi ada di [`../payments/README.md`](../payments/README.md).
+
 ## Kosakata tipe soal
 
 Bank soal, mesin ujian (`exam.ts`) dan frontend memakai satu kosakata yang sama — tidak ada lapisan penerjemah di antaranya (#36):

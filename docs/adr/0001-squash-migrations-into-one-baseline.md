@@ -56,6 +56,17 @@ and `src/database/migrations.spec.ts` was updated to pin the five enum types
 (including `grade`'s exact values and that `student_profiles.grade` is typed
 `grade`, not `varchar`).
 
+**Update (2027-01-02, #39).** The baseline was regenerated once more by the
+payments seam (#39): `src/database/schema/transactions.schema.ts` adds the
+twelfth table `transactions` and the sixth enum type `transaction_status`
+(`Menunggu`, `Berhasil`, `Gagal`, `Kedaluwarsa` — the same vocabulary the
+frontend mock already uses). The baseline is now
+`drizzle/20270101193656_baseline/`; `src/database/migrations.spec.ts` pins the
+twelve tables and six enum types, `transaction_status`'s exact values, and the
+`NOT NULL` participant/package/amount columns that make one transaction a
+claim on one paid package by one student. The "five enum types" and "eleven
+tables" wording above describes the state before #39.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

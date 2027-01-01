@@ -39,6 +39,7 @@ const APPLICATION_TABLES = [
   'cbt_attempts',
   'vouchers',
   'essay_submissions',
+  'transactions',
   'questions',
   'question_subtests',
 ];
@@ -50,6 +51,15 @@ const ENUM_TYPES = [
   'education_level',
   'grade',
   'grading_status',
+  'transaction_status',
+];
+
+/** Status transaksi baku, sama dengan enum `transaction_status` dan mock frontend (#39). */
+const TRANSACTION_STATUS_VALUES = [
+  'Menunggu',
+  'Berhasil',
+  'Gagal',
+  'Kedaluwarsa',
 ];
 
 /** Nilai tingkat kelas baku, sama dengan enum `grade` dan `GRADES` (ADR-0002). */
@@ -139,5 +149,27 @@ describe('Migrasi baseline database', () => {
     )?.[1];
     expect(studentProfiles).toContain('"grade" "grade" NOT NULL');
     expect(studentProfiles).not.toMatch(/"grade" varchar/);
+  });
+
+  it('enum transaction_status memuat status baku mock frontend dan dipakai transactions.status (#39)', () => {
+    const enumDefinition = sql.match(
+      /CREATE TYPE "transaction_status" AS ENUM\(([^)]*)\);/,
+    )?.[1];
+    expect(enumDefinition).toBeDefined();
+    const values = [...(enumDefinition ?? '').matchAll(/'([^']*)'/g)].map(
+      (match) => match[1],
+    );
+    expect(values).toEqual(TRANSACTION_STATUS_VALUES);
+
+    const transactions = sql.match(
+      /CREATE TABLE "transactions" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(transactions).toContain(
+      `"status" "transaction_status" DEFAULT 'Menunggu'::"transaction_status" NOT NULL`,
+    );
+    // Satu transaksi merujuk satu peserta dan satu paket; keduanya wajib.
+    expect(transactions).toMatch(/"student_id" uuid NOT NULL/);
+    expect(transactions).toMatch(/"tryout_id" integer NOT NULL/);
+    expect(transactions).toMatch(/"amount" integer NOT NULL/);
   });
 });
