@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "47331e1c-f2fe-490a-b19a-25343bdbb588",
+  "id": "b5a0b78f-6bc8-49a5-8b84-a92e35d660fa",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -149,6 +149,12 @@
     {
       "isRlsEnabled": false,
       "name": "classes",
+      "entityType": "tables",
+      "schema": "public"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "class_enrollments",
       "entityType": "tables",
       "schema": "public"
     },
@@ -1882,6 +1888,71 @@
       "table": "classes"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "class_id",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "student_id",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "enrolled_by",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "enrolled_at",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
       "nameExplicit": true,
       "columns": [
         {
@@ -2097,6 +2168,55 @@
       "entityType": "indexes",
       "schema": "public",
       "table": "classes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "class_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "student_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "class_enrollments_class_student_unique",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "student_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "class_enrollments_student_id",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "class_enrollments"
     },
     {
       "nameExplicit": false,
@@ -2320,6 +2440,57 @@
       "table": "classes"
     },
     {
+      "nameExplicit": false,
+      "columns": [
+        "class_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "classes",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "class_enrollments_class_id_classes_id_fkey",
+      "entityType": "fks",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "student_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "users",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "class_enrollments_student_id_users_id_fkey",
+      "entityType": "fks",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "enrolled_by"
+      ],
+      "schemaTo": "public",
+      "tableTo": "users",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "class_enrollments_enrolled_by_users_id_fkey",
+      "entityType": "fks",
+      "schema": "public",
+      "table": "class_enrollments"
+    },
+    {
       "columns": [
         "id"
       ],
@@ -2447,6 +2618,16 @@
       "name": "classes_pkey",
       "schema": "public",
       "table": "classes",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "class_enrollments_pkey",
+      "schema": "public",
+      "table": "class_enrollments",
       "entityType": "pks"
     },
     {

@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, eq, ilike, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, type SQL } from 'drizzle-orm';
 import {
   GRADE_LEVEL_MESSAGE,
   GRADE_MESSAGE,
@@ -12,11 +12,14 @@ import {
   isEducationLevel,
   isGrade,
   isGradeForLevel,
+  matchStudentToClass,
 } from '../../common/grades';
 import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
 import {
+  classEnrollmentsTable,
   classesTable,
+  studentProfilesTable,
   usersTable,
   type Class,
   type EducationLevel,
@@ -60,6 +63,27 @@ export type ClassView = {
 };
 
 /**
+ * Satu peserta yang terdaftar di sebuah kelas (#43) untuk daftar
+ * `GET /api/classes/:id/students`.
+ *
+ * `level`/`grade` adalah jenjang-kelas **profil** peserta saat ini (`null` bila
+ * profil belum ada). Keduanya ikut dikirim semata-mata supaya layar admin bisa
+ * menampilkan atau memperingatkan ketidakcocokan; keanggotaan itu sendiri
+ * berasal dari baris `class_enrollments`, bukan dari perbandingan ini (ADR-0004).
+ * `levelMismatch` = `true` bila profil peserta tidak cocok dengan jenjang-kelas
+ * kelas ini — pendaftaran tetap sah dan diterima (bukan 400).
+ */
+export type ClassStudentView = {
+  studentId: string;
+  fullname: string;
+  email: string;
+  level: EducationLevel | null;
+  grade: Grade | null;
+  levelMismatch: boolean;
+  enrolledAt: Date;
+};
+
+/**
  * Menyusun baris kelas + nama pengajar menjadi bentuk respons. Dipakai oleh
  * semua endpoint kelas supaya bentuknya satu: `findAll`, `findOne`, `create`,
  * `update`, dan `remove` mengembalikan objek dengan kunci yang sama persis.
@@ -88,9 +112,11 @@ function toView(row: { class: Class; teacherName: string | null }): ClassView {
  * kelas "12" adalah pasangan yang sama, dan `isGradeForLevel` menjaga
  * keduanya tidak pernah bercampur (kelas SD tidak bisa berkelas "12").
  *
- * Keanggotaan peserta di kelas **bukan** bagian modul ini — model pendaftaran
- * (#43) yang menyimpan relasi eksplisit antara kelas dan peserta. Kelas di
- * sini tidak menyimpulkan anggotanya dari jenjang/tingkat.
+ * Keanggotaan peserta di kelas disimpan di tabel `class_enrollments` (#43,
+ * ADR-0004) — relasi eksplisit kelas ↔ peserta dengan batasan unik, bukan
+ * disimpulkan dari jenjang/tingkat. `listStudents`, `enrollStudents`, dan
+ * `removeStudent` di bawah mengelolanya; jenjang/tingkat yang tidak cocok
+ * hanya dilaporkan (`levelMismatch`), tidak menolak pendaftaran.
  */
 @Injectable()
 export class ClassesService {
@@ -311,5 +337,224 @@ export class ClassesService {
     }
 
     return teacher.id;
+  }
+
+  /**
+   * Daftar peserta yang terdaftar di satu kelas (#43), terurut nama, untuk
+   * layar admin dan tampilan monitoring pengajar (#47).
+   *
+   * Sumber keanggotaan hanya tabel `class_enrollments`: peserta yang
+   * jenjang/tingkat profilnya sama dengan kelas **tidak** ikut muncul bila
+   * tidak pernah didaftarkan (ADR-0004). Kelas yang tidak ada → 404.
+   *
+   * @param classId Id kelas (uuid).
+   */
+  async listStudents(classId: string): Promise<ClassStudentView[]> {
+    const kelas = await this.findOne(classId);
+    return this.toStudentViews(classId, kelas);
+  }
+
+  /**
+   * Menyusun baris keanggotaan mentah (`studentsOf`) menjadi bentuk respons
+   * peserta kelas, termasuk penanda `levelMismatch`.
+   * @param classId Id kelas.
+   * @param kelas Kelas yang sudah dibaca (jenjang-kelas untuk pembanding).
+   */
+  private async toStudentViews(
+    classId: string,
+    kelas: ClassView,
+  ): Promise<ClassStudentView[]> {
+    const students = await this.studentsOf(classId);
+
+    return students.map((row) => ({
+      studentId: row.studentId,
+      fullname: row.fullname,
+      email: row.email,
+      level: row.level,
+      grade: row.grade,
+      // `levelMismatch` = "profilnya tidak cocok dengan kelas", bukan "profil
+      // belum diukur": peserta tanpa profil (`level` null) tidak ditandai
+      // keliru — ia tetap anggota sah, hanya jenjangnya belum diketahui.
+      levelMismatch:
+        row.level !== null &&
+        !matchStudentToClass(row.level, row.grade, kelas.level, kelas.grade),
+      enrolledAt: row.enrolledAt,
+    }));
+  }
+
+  /**
+   * Mendaftarkan satu atau beberapa peserta ke satu kelas (#43) — tindakan
+   * admin yang eksplisit. Mengembalikan `{ message, added, skipped, data }`:
+   *
+   * - `added`  : peserta yang barisnya baru dibuat;
+   * - `skipped`: id yang sudah terdaftar sebelumnya (tidak ditulis ulang);
+   * - `data`   : seluruh peserta kelas setelah pendaftaran, sama seperti
+   *   `GET /api/classes/:id/students`.
+   *
+   * Idempoten: mendaftarkan peserta yang sudah terdaftar tidak 409 —
+   * `ON CONFLICT DO NOTHING` pada indeks unik `(class_id, student_id)`
+   * menjawabnya sebagai `skipped`. Id yang dikirim berulang dalam satu array
+   * dihitung sekali.
+   *
+   * Aturan per id (semua diperiksa sebelum satu baris pun ditulis):
+   * - bukan uuid, atau array kosong → 400;
+   * - akun tidak ada → 404 `Peserta tidak ditemukan.`;
+   * - akun ada tetapi tidak berperan `student` (pengajar/admin) → 400
+   *   `Akun yang dipilih bukan peserta.`;
+   * - kelas tidak ada → 404.
+   *
+   * Jenjang/tingkat profil peserta **tidak** dicocokkan dengan kelas dan
+   * pendaftaran tidak ditolak karenanya (ADR-0004): keanggotaan adalah
+   * keputusan admin, dan ketidakcocokan hanya dilaporkan lewat `levelMismatch`
+   * di daftar peserta.
+   *
+   * @param classId Id kelas (uuid).
+   * @param studentIds Daftar id peserta (uuid) yang didaftarkan.
+   * @param enrolledBy Id admin yang mendaftarkan, dicatat di `enrolled_by`.
+   */
+  async enrollStudents(
+    classId: string,
+    studentIds: string[],
+    enrolledBy?: string,
+  ) {
+    // Penelepon langsung bisa saja mengirim elemen bukan string; jangan
+    // `TypeError` → 500, melainkan 400 yang sama seperti DTO.
+    if (studentIds.some((id) => typeof id !== 'string')) {
+      throw new BadRequestException('ID peserta tidak valid.');
+    }
+    const unik = [...new Set(studentIds.map((id) => id.trim()))];
+
+    if (unik.length === 0) {
+      throw new BadRequestException('Pilih minimal satu peserta.');
+    }
+    if (unik.some((id) => !UUID_PATTERN.test(id))) {
+      throw new BadRequestException('ID peserta tidak valid.');
+    }
+
+    // Kelas harus ada sebelum peserta diperiksa: 404 kelas lebih dulu daripada
+    // 404/400 peserta, supaya admin tahu kelasnya sendiri yang salah.
+    const kelas = await this.findOne(classId);
+    await this.assertStudents(unik);
+
+    const inserted = await this.db
+      .insert(classEnrollmentsTable)
+      .values(
+        unik.map((studentId) => ({
+          classId,
+          studentId,
+          enrolledBy: enrolledBy ?? null,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ studentId: classEnrollmentsTable.studentId });
+
+    const addedIds = new Set(inserted.map((row) => row.studentId));
+    const added = unik.filter((id) => addedIds.has(id));
+    const skipped = unik.filter((id) => !addedIds.has(id));
+
+    return {
+      message: 'Peserta berhasil didaftarkan',
+      added,
+      skipped,
+      data: await this.toStudentViews(classId, kelas),
+    };
+  }
+
+  /**
+   * Melepas satu peserta dari satu kelas (#43). Kelas yang tidak ada → 404
+   * `Kelas dengan ID ... tidak ditemukan.`; peserta yang bukan anggota kelas
+   * ini → 404 `Peserta tidak terdaftar di kelas ini.` — melepas keanggotaan
+   * yang tidak ada bukan operasi berhasil.
+   *
+   * Bentuk respons mengikuti `remove` kelas: `{ message, data }` dengan baris
+   * keanggotaan yang dihapus.
+   *
+   * @param classId Id kelas (uuid).
+   * @param studentId Id peserta (uuid).
+   */
+  async removeStudent(classId: string, studentId: string) {
+    await this.findOne(classId);
+
+    const [removed] = await this.db
+      .delete(classEnrollmentsTable)
+      .where(
+        and(
+          eq(classEnrollmentsTable.classId, classId),
+          eq(classEnrollmentsTable.studentId, studentId),
+        ),
+      )
+      .returning({
+        classId: classEnrollmentsTable.classId,
+        studentId: classEnrollmentsTable.studentId,
+        enrolledAt: classEnrollmentsTable.enrolledAt,
+      });
+
+    if (!removed) {
+      throw new NotFoundException('Peserta tidak terdaftar di kelas ini.');
+    }
+
+    return {
+      message: 'Peserta berhasil dilepas dari kelas',
+      data: removed,
+    };
+  }
+
+  /**
+   * Membaca peserta terdaftar satu kelas beserta nama, email, dan
+   * jenjang-kelas profilnya.
+   *
+   * LEFT JOIN `student_profiles`: profil belum dibuat adalah keadaan sah —
+   * peserta tetap anggota kelas walau jenjangnya belum diisi (`level`/`grade`
+   * `null`), jadi INNER JOIN akan menyembunyikannya diam-diam.
+   *
+   * @param classId Id kelas.
+   */
+  private async studentsOf(classId: string) {
+    return this.db
+      .select({
+        studentId: classEnrollmentsTable.studentId,
+        fullname: usersTable.fullname,
+        email: usersTable.email,
+        level: studentProfilesTable.level,
+        grade: studentProfilesTable.grade,
+        enrolledAt: classEnrollmentsTable.enrolledAt,
+      })
+      .from(classEnrollmentsTable)
+      .innerJoin(usersTable, eq(classEnrollmentsTable.studentId, usersTable.id))
+      .leftJoin(
+        studentProfilesTable,
+        eq(studentProfilesTable.userId, classEnrollmentsTable.studentId),
+      )
+      .where(eq(classEnrollmentsTable.classId, classId))
+      .orderBy(asc(usersTable.fullname));
+  }
+
+  /**
+   * Memastikan seluruh id peserta yang akan didaftarkan menunjuk akun
+   * berperan `student`. Diperiksa sebelum satu baris pun ditulis supaya
+   * daftar yang berisi satu akun salah tidak terdaftar sebagian.
+   *
+   * - tidak ada akunnya → 404 `Peserta tidak ditemukan.`
+   * - akun ada tetapi pengajar/admin → 400 `Akun yang dipilih bukan peserta.`
+   *
+   * @param studentIds Daftar id peserta (sudah unik dan uuid).
+   */
+  private async assertStudents(studentIds: string[]): Promise<void> {
+    const akun = await this.db
+      .select({ id: usersTable.id, role: usersTable.role })
+      .from(usersTable)
+      .where(inArray(usersTable.id, studentIds));
+
+    const perId = new Map(akun.map((row) => [row.id, row.role]));
+
+    for (const studentId of studentIds) {
+      const role = perId.get(studentId);
+      if (!role) {
+        throw new NotFoundException('Peserta tidak ditemukan.');
+      }
+      if (role !== 'student') {
+        throw new BadRequestException('Akun yang dipilih bukan peserta.');
+      }
+    }
   }
 }

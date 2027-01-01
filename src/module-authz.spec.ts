@@ -647,6 +647,150 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
     expect(filterSalah.status).toBe(400);
   });
 
+  it('kelas: keanggotaan peserta — baca sesi mana pun, daftar/lepas hanya admin (#43)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const STUDENT_ID = '33333333-3333-4333-8333-333333333333';
+
+    // Penelepon anonim ditolak 401 sebelum menyentuh layanan.
+    await boot(ANONYMOUS);
+    for (const [method, path] of [
+      ['GET', `/api/classes/${CLASS_ID}/students`],
+      ['POST', `/api/classes/${CLASS_ID}/students`],
+      ['DELETE', `/api/classes/${CLASS_ID}/students/${STUDENT_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+
+    // Peserta dan pengajar boleh membaca daftar peserta kelas...
+    const listStudents = jest.fn().mockResolvedValue([
+      {
+        studentId: STUDENT_ID,
+        fullname: 'Ani',
+        email: 'ani@example.test',
+        level: 'SMA',
+        grade: '12',
+        levelMismatch: false,
+        enrolledAt: '2027-01-02T01:00:00.000Z',
+      },
+    ]);
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who, { classes: { listStudents } });
+      const response = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/students`,
+        { headers: headers(who) },
+      );
+      expect([who.role, 'GET /classes/:id/students', response.status]).toEqual([
+        who.role,
+        'GET /classes/:id/students',
+        200,
+      ]);
+      const body = (await response.json()) as {
+        status: string;
+        data: Array<{ studentId: string }>;
+      };
+      expect(body.status).toBe('success');
+      expect(body.data[0].studentId).toBe(STUDENT_ID);
+    }
+    expect(listStudents).toHaveBeenCalledWith(CLASS_ID);
+
+    // ...tetapi tidak boleh mendaftarkan atau melepas peserta.
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who);
+      const enroll = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/students`,
+        {
+          method: 'POST',
+          headers: { ...headers(who), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentIds: [STUDENT_ID] }),
+        },
+      );
+      expect([who.role, 'POST /classes/:id/students', enroll.status]).toEqual([
+        who.role,
+        'POST /classes/:id/students',
+        403,
+      ]);
+      const removeStudent = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/students/${STUDENT_ID}`,
+        { method: 'DELETE', headers: headers(who) },
+      );
+      expect([
+        who.role,
+        'DELETE /classes/:id/students/:studentId',
+        removeStudent.status,
+      ]).toEqual([who.role, 'DELETE /classes/:id/students/:studentId', 403]);
+    }
+
+    // Admin mendaftarkan peserta: array `studentIds` diteruskan ke layanan
+    // bersama id admin pencatat (dari sesi, bukan dari body), dan jawabannya
+    // dibungkus envelope `{ status: 'success', ... }`.
+    const enrollStudents = jest.fn().mockResolvedValue({
+      message: 'Peserta berhasil didaftarkan',
+      added: [STUDENT_ID],
+      skipped: [],
+      data: [],
+    });
+    const removeStudent = jest.fn().mockResolvedValue({
+      message: 'Peserta berhasil dilepas dari kelas',
+      data: { classId: CLASS_ID, studentId: STUDENT_ID },
+    });
+    await app.close();
+    await boot(ADMIN, { classes: { enrollStudents, removeStudent } });
+
+    const enrolled = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/students`,
+      {
+        method: 'POST',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentIds: [STUDENT_ID] }),
+      },
+    );
+    expect(enrolled.status).toBe(201);
+    expect(enrollStudents).toHaveBeenCalledWith(
+      CLASS_ID,
+      [STUDENT_ID],
+      VOUCHER_ID,
+    );
+    const body = (await enrolled.json()) as {
+      status: string;
+      added: string[];
+      skipped: string[];
+    };
+    expect(body).toMatchObject({
+      status: 'success',
+      added: [STUDENT_ID],
+      skipped: [],
+    });
+
+    const removed = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/students/${STUDENT_ID}`,
+      { method: 'DELETE', headers: headers(ADMIN) },
+    );
+    expect(removed.status).toBe(200);
+    expect(removeStudent).toHaveBeenCalledWith(CLASS_ID, STUDENT_ID);
+
+    // Body yang bentuknya salah ditolak DTO sebelum layanan dipanggil.
+    for (const body of [
+      {},
+      { studentIds: [] },
+      { studentIds: ['bukan-uuid'] },
+      { studentIds: STUDENT_ID },
+    ]) {
+      const invalid = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/students`,
+        {
+          method: 'POST',
+          headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(invalid.status).toBe(400);
+    }
+    expect(enrollStudents).toHaveBeenCalledTimes(1);
+  });
+
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {
     // `AuthController` kini ikut di-boot; `AuthService` di-stub ke implementasi
     // asli `getCurrentUser` supaya kontrak profil diuji lewat jalur HTTP:

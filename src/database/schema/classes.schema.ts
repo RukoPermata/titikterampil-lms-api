@@ -8,8 +8,9 @@ import { educationLevelEnum, gradeEnum } from './student-profiles.schema';
 import { usersTable } from './users.schema';
 
 // Kelas: satu kelompok belajar dengan satu pengajar pemilik (#42).
-// Belum ada keanggotaan peserta di sini — itu model pendaftaran (#43) —
-// dan belum ada jadwal atau materi; kelas baru berupa nama, jenjang, tingkat,
+// Keanggotaan peserta ada di tabel terpisah `class_enrollments` (#43, ADR-0004)
+// — relasi eksplisit, bukan disimpulkan dari jenjang/tingkat kelas ini.
+// Belum ada jadwal atau materi; kelas baru berupa nama, jenjang, tingkat,
 // dan pengajarnya.
 export const classesTable = pgTable(
   'classes',

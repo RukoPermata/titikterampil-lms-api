@@ -80,6 +80,20 @@ thirteen tables, the six enum types, and that `classes.level`/`classes.grade`
 are those enums (not `varchar`) with an optional `teacher_id`. The "twelve
 tables" wording above describes the state before #42.
 
+**Update (2027-01-02, #43).** The baseline was regenerated once more by the
+enrollment seam (#43): `src/database/schema/class-enrollments.schema.ts` adds
+the fourteenth table `class_enrollments` — the explicit join between a class
+and a student (`class_id` FK to `classes` with `ON DELETE CASCADE`,
+`student_id` FK to `users` with `ON DELETE CASCADE`, nullable `enrolled_by` FK
+to `users` with `ON DELETE SET NULL`, `enrolled_at`, a **unique index** on
+`(class_id, student_id)` so one student is a member of a class at most once,
+and an index on `student_id` for "classes of a student" queries). No enum was
+added. The baseline is now `drizzle/20270101203940_baseline/`;
+`src/database/migrations.spec.ts` pins the fourteen tables, the unique index,
+the `student_id` index and the two cascading foreign keys. The "thirteen
+tables" wording above describes the state before #43. See ADR-0004 for the
+enrollment decision itself.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

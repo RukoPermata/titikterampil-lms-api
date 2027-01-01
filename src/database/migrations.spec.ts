@@ -43,6 +43,7 @@ const APPLICATION_TABLES = [
   'questions',
   'question_subtests',
   'classes',
+  'class_enrollments',
 ];
 
 /** Tipe enum yang harus ada setelah baseline diterapkan. */
@@ -190,6 +191,38 @@ describe('Migrasi baseline database', () => {
     expect(classes).not.toMatch(/"teacher_id" uuid NOT NULL/);
     expect(sql).toContain(
       'ALTER TABLE "classes" ADD CONSTRAINT "classes_teacher_id_users_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "users"("id") ON DELETE SET NULL;',
+    );
+  });
+
+  it('tabel class_enrollments adalah relasi eksplisit kelas ↔ peserta dengan batasan unik (#43)', () => {
+    const enrollments = sql.match(
+      /CREATE TABLE "class_enrollments" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(enrollments).toBeDefined();
+    // Pendaftaran selalu merujuk satu kelas dan satu peserta; keduanya wajib.
+    expect(enrollments).toMatch(/"class_id" uuid NOT NULL/);
+    expect(enrollments).toMatch(/"student_id" uuid NOT NULL/);
+    expect(enrollments).toContain('"enrolled_at" timestamp with time zone');
+    // Satu peserta hanya boleh tercatat sekali per kelas — batasan keanggotaan
+    // yang diminta tiket #43.
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "class_enrollments_class_student_unique" ON "class_enrollments" ("class_id","student_id");',
+    );
+    // "Kelas milik seorang peserta" (#44/#47) mencari lewat student_id.
+    expect(sql).toContain(
+      'CREATE INDEX "class_enrollments_student_id" ON "class_enrollments" ("student_id");',
+    );
+    // Menghapus kelas atau akun peserta melepas keanggotaannya.
+    expect(sql).toContain(
+      'ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;',
+    );
+    // Jejak admin yang mendaftarkan: SET NULL, bukan CASCADE — menghapus akun
+    // admin tidak boleh ikut menghapus baris keanggotaan peserta.
+    expect(sql).toContain(
+      'ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_enrolled_by_users_id_fkey" FOREIGN KEY ("enrolled_by") REFERENCES "users"("id") ON DELETE SET NULL;',
     );
   });
 });

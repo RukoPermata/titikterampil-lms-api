@@ -177,6 +177,14 @@ CREATE TABLE "classes" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "class_enrollments" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+	"class_id" uuid NOT NULL,
+	"student_id" uuid NOT NULL,
+	"enrolled_by" uuid,
+	"enrolled_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE INDEX "auth_otp_challenges_user_id_idx" ON "auth_otp_challenges" ("user_id");--> statement-breakpoint
 CREATE INDEX "sessions_user_id_idx" ON "sessions" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "cbt_active_student_tryout" ON "cbt_attempts" ("student_id","tryout_id") WHERE "submitted_at" is null;--> statement-breakpoint
@@ -186,6 +194,8 @@ CREATE INDEX "transactions_student_tryout" ON "transactions" ("student_id","tryo
 CREATE INDEX "transactions_status" ON "transactions" ("status");--> statement-breakpoint
 CREATE INDEX "classes_level" ON "classes" ("level");--> statement-breakpoint
 CREATE INDEX "classes_teacher_id" ON "classes" ("teacher_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "class_enrollments_class_student_unique" ON "class_enrollments" ("class_id","student_id");--> statement-breakpoint
+CREATE INDEX "class_enrollments_student_id" ON "class_enrollments" ("student_id");--> statement-breakpoint
 ALTER TABLE "student_profiles" ADD CONSTRAINT "student_profiles_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "auth_otp_challenges" ADD CONSTRAINT "auth_otp_challenges_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -198,4 +208,7 @@ ALTER TABLE "transactions" ADD CONSTRAINT "transactions_tryout_id_tryouts_id_fke
 ALTER TABLE "transactions" ADD CONSTRAINT "transactions_confirmed_by_users_id_fkey" FOREIGN KEY ("confirmed_by") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "question_subtests" ADD CONSTRAINT "question_subtests_question_id_questions_id_fkey" FOREIGN KEY ("question_id") REFERENCES "questions"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "question_subtests" ADD CONSTRAINT "question_subtests_subtest_id_tryout_subtests_id_fkey" FOREIGN KEY ("subtest_id") REFERENCES "tryout_subtests"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "classes" ADD CONSTRAINT "classes_teacher_id_users_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "users"("id") ON DELETE SET NULL;
+ALTER TABLE "classes" ADD CONSTRAINT "classes_teacher_id_users_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_enrolled_by_users_id_fkey" FOREIGN KEY ("enrolled_by") REFERENCES "users"("id") ON DELETE SET NULL;
