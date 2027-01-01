@@ -219,6 +219,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       ['DELETE', '/api/questions/subtests/1/2'],
       ['DELETE', '/api/vouchers/11111111-1111-4111-8111-111111111111'],
       ['POST', '/api/vouchers'],
+      ['POST', '/api/vouchers/redeem'],
       ['GET', '/api/admin/summary'],
     ];
     for (const [method, path] of attempts) {
@@ -344,6 +345,60 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       { tryoutId: 1, paymentMethod: 'GoPay / QRIS' },
       { id: VOUCHER_ID, role: 'student' },
     );
+  });
+
+  it('penukaran voucher: peserta dan admin boleh, pengajar dan penelepon anonim ditolak (#40)', async () => {
+    // Anonim ditolak 401 sebelum menyentuh layanan.
+    await boot(ANONYMOUS);
+    const anonim = await fetch(`${baseUrl}/api/vouchers/redeem`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'PROMO2026' }),
+    });
+    expect(anonim.status).toBe(401);
+
+    // Pengajar bukan peserta: manajemen voucher tetap admin saja.
+    await app.close();
+    await boot(TEACHER);
+    const pengajar = await fetch(`${baseUrl}/api/vouchers/redeem`, {
+      method: 'POST',
+      headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'PROMO2026' }),
+    });
+    expect(pengajar.status).toBe(403);
+
+    // Peserta menukar kode voucher; kode dinormalkan (trim + huruf kapital)
+    // oleh DTO sebelum sampai ke layanan.
+    const redeem = jest.fn().mockResolvedValue({ message: 'ok', data: {} });
+    await app.close();
+    await boot(STUDENT, { vouchers: { redeem } });
+    const peserta = await fetch(`${baseUrl}/api/vouchers/redeem`, {
+      method: 'POST',
+      headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '  promo2026 ' }),
+    });
+    expect(peserta.status).toBe(200);
+    expect(redeem).toHaveBeenCalledWith('PROMO2026');
+
+    // Kode kosong ditolak 400 oleh validasi DTO.
+    const kosong = await fetch(`${baseUrl}/api/vouchers/redeem`, {
+      method: 'POST',
+      headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '' }),
+    });
+    expect(kosong.status).toBe(400);
+
+    // Admin juga boleh menukar (mis. demo di layar admin). Manajemen voucher
+    // peserta tetap 403: rute redeem menimpa `@Roles('admin')` kelas, bukan
+    // membuka seluruh `/api/vouchers`.
+    await app.close();
+    await boot(ADMIN, { vouchers: { redeem } });
+    const admin = await fetch(`${baseUrl}/api/vouchers/redeem`, {
+      method: 'POST',
+      headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'PROMO2026' }),
+    });
+    expect(admin.status).toBe(200);
   });
 
   it('admin tetap boleh menulis paket, soal, dan voucher', async () => {

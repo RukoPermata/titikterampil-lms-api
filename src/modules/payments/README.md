@@ -58,4 +58,20 @@ Gerbang dipanggil `CbtPackageProvider.loadAuthorizedExam` (lihat `../cbt/README.
 
 ## Voucher
 
-Voucher (`vouchers` table, `/api/vouchers`, admin) sudah ada sejak sebelum tahap 5: CRUD oleh admin di `vouchers.controller.ts` / `vouchers.service.ts`. Penukaran voucher (pemotongan kuota atomik, diskon pada checkout) belum ada; masuk di tiket terpisah (#40), jadi transaksi di atas memakai nominal penuh `tryouts.price`.
+Voucher (`vouchers` table, `/api/vouchers`, admin untuk manajemen) sudah ada sejak sebelum tahap 5: CRUD oleh admin di `vouchers.controller.ts` / `vouchers.service.ts`. Kolomnya `code` (unik, disimpan huruf kapital), `title`, `quota`, `used_count`, `valid_until` (`YYYY-MM-DD`), `applicable_packages` (`['all']` atau daftar id paket) dan `status` (`Aktif`, `Habis`, `Nonaktif`). Voucher **tidak** menyimpan nilai diskon — ia token kuota, bukan potongan harga.
+
+| Metode dan path | Akses | Hasil |
+| --- | --- | --- |
+| `POST /api/vouchers/redeem` | sesi (peserta / admin) | tukar satu kode: body `{ code }`, 200 `{ message, data: voucher }` |
+
+Aturan `POST /api/vouchers/redeem` (#40):
+
+- Kode dinormalkan (trim + huruf kapital) sebelum dicari, sama seperti `create` menyimpannya.
+- Kode tidak dikenal → 404 (`Kode voucher "X" tidak ditemukan.`).
+- Voucher `Nonaktif` → 409 (`Voucher "X" saat ini tidak aktif.`).
+- `valid_until` sebelum hari ini (UTC) → 409 (`Masa berlaku voucher "X" telah kedaluwarsa (tanggal).`). Voucher yang berakhir hari ini masih sah sepanjang hari itu (perbandingan `<`, jadi batas `valid_until` inklusif).
+- Voucher `Habis` atau `used_count >= quota` → 409 (`Kuota voucher "X" sudah habis.`).
+- **Kuota dipotong atomik**: satu UPDATE bersyarat `used_count = used_count + 1 ... WHERE used_count < quota AND status = 'Aktif'`, tanpa baca-lalu-tulis. Bila dua penukaran bersamaan memperebutkan sisa kuota terakhir, yang kalah mendapat nol baris dan dijawab 409 — kuota tidak pernah terpakai melebihi `quota`.
+- UPDATE yang sama menandai voucher `Habis` begitu `used_count` mencapai `quota`, jadi daftar admin langsung menampilkan statusnya.
+- `applicable_packages` tidak diperiksa saat penukaran: endpoint tidak menerima konteks paket (`{ code }` saja), jadi daftar paket masih dipakai admin sebagai penyaring, bukan gerbang.
+- Belum ada tautan voucher ke peserta maupun ke transaksi dan belum ada efek harga: penukaran hanya memotong kuota. Diskon checkout menunggu keputusan produk (voucher belum punya kolom nilai diskon), jadi `POST /api/transactions` masih memakai nominal penuh `tryouts.price`.

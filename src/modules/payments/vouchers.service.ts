@@ -5,12 +5,20 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
 import { vouchersTable } from '../../database/schema/vouchers.schema';
 import { CreateVoucherDto } from './dto/create-voucher.dto';
 import { UpdateVoucherDto } from './dto/update-voucher.dto';
+
+const HABIS = 'Habis';
+const NONAKTIF = 'Nonaktif';
+
+/** Tanggal hari ini (`YYYY-MM-DD`, UTC) — pembanding `valid_until` yang juga string tanggal. */
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 export interface VoucherFilters {
   q?: string;
@@ -199,6 +207,92 @@ export class VouchersService {
     return {
       message: 'Voucher berhasil dihapus',
       data: deleted,
+    };
+  }
+
+  /**
+   * Penukaran satu kode voucher oleh peserta (#40) — `POST /api/vouchers/redeem`.
+   *
+   * Kuota dipotong secara atomik: satu UPDATE bersyarat
+   * `used_count = used_count + 1 WHERE code = ? AND used_count < quota`, jadi
+   * dua penukaran bersamaan tidak pernah memakai melebihi `quota` — yang kalah
+   * mendapat nol baris dan dijawab 409. Tidak ada baca-lalu-tulis untuk kuota.
+   *
+   * Urutan penolakan:
+   * - kode tidak dikenal → 404;
+   * - voucher `Nonaktif` → 409 (`tidak aktif`);
+   * - `valid_until` lewat dari hari ini → 409 (`kedaluwarsa`);
+   * - status `Habis` atau `used_count >= quota` → 409 (`kuota habis`);
+   * - kalah balapan dengan penukaran lain → UPDATE nol baris → 409
+   *   (`kuota habis`, sama seperti voucher yang kuotanya baru saja ludes).
+   *
+   * Voucher yang penukarannya menghabiskan kuota ditandai `Habis` pada UPDATE
+   * yang sama, jadi daftar admin langsung menampilkan statusnya.
+   */
+  async redeem(code: string) {
+    const normalizedCode = code.trim().toUpperCase();
+    if (!normalizedCode) {
+      throw new BadRequestException('Masukkan kode voucher terlebih dahulu.');
+    }
+
+    const [voucher] = await this.db
+      .select()
+      .from(vouchersTable)
+      .where(eq(vouchersTable.code, normalizedCode))
+      .limit(1);
+    if (!voucher) {
+      throw new NotFoundException(
+        `Kode voucher "${normalizedCode}" tidak ditemukan.`,
+      );
+    }
+
+    if (voucher.status === NONAKTIF) {
+      throw new ConflictException(
+        `Voucher "${normalizedCode}" saat ini tidak aktif.`,
+      );
+    }
+
+    // Perbandingan string `YYYY-MM-DD` dengan hari ini (UTC): voucher yang
+    // berakhir HARI INI masih sah sepanjang hari itu, baru ditolak besok.
+    if (voucher.validUntil < todayIsoDate()) {
+      throw new ConflictException(
+        `Masa berlaku voucher "${normalizedCode}" telah kedaluwarsa (${voucher.validUntil}).`,
+      );
+    }
+
+    if (voucher.status === HABIS || voucher.usedCount >= voucher.quota) {
+      throw new ConflictException(
+        `Kuota voucher "${normalizedCode}" sudah habis.`,
+      );
+    }
+
+    // Pemotongan kuota: satu UPDATE bersyarat, tanpa baca-lalu-tulis kembali.
+    // `used_count < quota` di WHERE adalah penjaganya — bila penukaran lain
+    // lebih dulu menghabiskan kuota, UPDATE ini tidak mengenai baris apa pun.
+    // `status = 'Aktif'` di WHERE juga penjaga `case when ... else status`:
+    // voucher `Nonaktif` tidak pernah sampai ke UPDATE ini (sudah ditolak di
+    // atas), jadi cabang `else` hanya menghidupkan status `Aktif`.
+    const [updated] = await this.db
+      .update(vouchersTable)
+      .set({
+        usedCount: sql`${vouchersTable.usedCount} + 1`,
+        status: sql`case when ${vouchersTable.usedCount} + 1 >= ${vouchersTable.quota} then ${HABIS} else ${vouchersTable.status} end`,
+        updatedAt: new Date(),
+      })
+      .where(
+        sql`${vouchersTable.id} = ${voucher.id} and ${vouchersTable.status} = 'Aktif' and ${vouchersTable.usedCount} < ${vouchersTable.quota}`,
+      )
+      .returning();
+
+    if (!updated) {
+      throw new ConflictException(
+        `Kuota voucher "${normalizedCode}" sudah habis.`,
+      );
+    }
+
+    return {
+      message: `Voucher "${updated.code}" berhasil ditukarkan.`,
+      data: updated,
     };
   }
 }
