@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "816b5202-4d83-430a-af93-d904ff158717",
+  "id": "cb94813a-5804-405a-a31c-4b51ff320cf3",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -33,6 +33,24 @@
         "Umum"
       ],
       "name": "education_level",
+      "entityType": "enums",
+      "schema": "public"
+    },
+    {
+      "values": [
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "Gap Year",
+        "Umum"
+      ],
+      "name": "grade",
       "entityType": "enums",
       "schema": "public"
     },
@@ -307,8 +325,8 @@
       "table": "student_profiles"
     },
     {
-      "type": "varchar(20)",
-      "typeSchema": null,
+      "type": "grade",
+      "typeSchema": "public",
       "notNull": true,
       "dimensions": 0,
       "default": null,

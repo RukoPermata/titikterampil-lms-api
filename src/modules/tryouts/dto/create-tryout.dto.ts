@@ -1,5 +1,3 @@
-
-import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsIn,
@@ -9,19 +7,30 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import {
+  EDUCATION_LEVELS,
+  GRADE_LEVEL_MESSAGE,
+  GRADE_MESSAGE,
+  GRADES,
+  IsGradeForLevel,
+  LEVEL_MESSAGE,
+  ToGradeText,
+  type EducationLevel,
+  type Grade,
+} from '../../../common/grades';
 
 export class CreateTryoutDto {
   @IsString()
   @MinLength(3)
   title!: string;
 
-  @IsString()
-  @IsIn(['SD', 'SMP', 'SMA', 'Umum'])
-  level!: string;
+  @IsIn(EDUCATION_LEVELS, { message: LEVEL_MESSAGE })
+  level!: EducationLevel;
 
-  @Transform(({ value }) => String(value))
-  @IsString()
-  grade!: string;
+  @ToGradeText()
+  @IsIn(GRADES, { message: GRADE_MESSAGE })
+  @IsGradeForLevel({ message: GRADE_LEVEL_MESSAGE })
+  grade!: Grade;
 
   @IsString()
   @MinLength(2)

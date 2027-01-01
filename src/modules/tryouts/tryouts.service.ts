@@ -1,11 +1,12 @@
-
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   Inject,
 } from '@nestjs/common';
 import { eq, desc, asc, and } from 'drizzle-orm';
 
+import { GRADE_LEVEL_MESSAGE, isGradeForLevel } from '../../common/grades';
 import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
 
@@ -22,7 +23,7 @@ export class TryoutsService {
   constructor(
     @Inject(DRIZZLE_DB)
     private readonly db: DrizzleDB,
-  ) { }
+  ) {}
 
   // GET /tryouts
   async findAll() {
@@ -73,10 +74,20 @@ export class TryoutsService {
     return tryout;
   }
 
-
   // PATCH /tryouts/:id
   async update(id: number, dto: UpdateTryoutDto) {
     const existing = await this.findOne(id);
+
+    // `UpdateTryoutDto` punya `level` dan `grade` yang sama-sama opsional, jadi
+    // `@IsGradeForLevel` meloloskan apa pun bila `level` tidak dikirim. Pasangan
+    // efektif (nilai DTO, atau baris tersimpan bila field tidak dikirim) tetap
+    // harus cocok — else `PATCH { "grade": "12" }` pada tryout SD lolos (ADR-0002).
+    if (
+      (dto.grade !== undefined || dto.level !== undefined) &&
+      !isGradeForLevel(dto.level ?? existing.level, dto.grade ?? existing.grade)
+    ) {
+      throw new BadRequestException(GRADE_LEVEL_MESSAGE);
+    }
 
     const isFree = dto.isFree ?? existing.isFree;
     const price = isFree ? 0 : (dto.price ?? existing.price);
@@ -94,7 +105,6 @@ export class TryoutsService {
 
     return updatedTryout;
   }
-
 
   // PATCH /tryouts/:id/publish
   async publish(id: number) {
@@ -156,7 +166,6 @@ export class TryoutsService {
     };
   }
 
-
   // GET /tryouts/:id/subtests
   async findAllSubtests(tryoutId: number) {
     await this.findOne(tryoutId);
@@ -169,10 +178,7 @@ export class TryoutsService {
   }
 
   // POST /tryouts/:id/subtests
-  async createSubtest(
-    tryoutId: number,
-    dto: CreateSubtestDto,
-  ) {
+  async createSubtest(tryoutId: number, dto: CreateSubtestDto) {
     await this.findOne(tryoutId);
 
     const [subtest] = await this.db
@@ -247,5 +253,4 @@ export class TryoutsService {
       data: deleted,
     };
   }
-
 }

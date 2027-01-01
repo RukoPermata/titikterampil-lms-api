@@ -48,7 +48,23 @@ const ENUM_TYPES = [
   'user_role',
   'auth_provider',
   'education_level',
+  'grade',
   'grading_status',
+];
+
+/** Nilai tingkat kelas baku, sama dengan enum `grade` dan `GRADES` (ADR-0002). */
+const GRADE_VALUES = [
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  '11',
+  '12',
+  'Gap Year',
+  'Umum',
 ];
 
 /** Mengambil seluruh nama tabel yang dibuat oleh skrip SQL migrasi. */
@@ -80,12 +96,13 @@ describe('Migrasi baseline database', () => {
     }
   });
 
-  it('satu migrasi baseline membuat seluruh tipe enum', () => {
+  it('satu migrasi baseline membuat seluruh tipe enum, tanpa enum lain', () => {
     const enums = createdEnums(sql);
 
     for (const type of ENUM_TYPES) {
       expect(enums.has(type)).toBe(true);
     }
+    expect(enums).toEqual(new Set(ENUM_TYPES));
   });
 
   it('definisi tabel users lama sudah tidak ada', () => {
@@ -105,5 +122,22 @@ describe('Migrasi baseline database', () => {
   it('tidak ada migrasi tersisa yang merujuk skema lama', () => {
     expect(sql).not.toMatch(/ALTER TABLE "?users"?/i);
     expect(sql).not.toContain('DROP TABLE');
+  });
+
+  it('enum grade memuat seluruh tingkat kelas baku dan dipakai student_profiles.grade', () => {
+    const enumDefinition = sql.match(
+      /CREATE TYPE "grade" AS ENUM\(([^)]*)\);/,
+    )?.[1];
+    expect(enumDefinition).toBeDefined();
+    const values = [...(enumDefinition ?? '').matchAll(/'([^']*)'/g)].map(
+      (match) => match[1],
+    );
+    expect(values).toEqual(GRADE_VALUES);
+
+    const studentProfiles = sql.match(
+      /CREATE TABLE "student_profiles" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(studentProfiles).toContain('"grade" "grade" NOT NULL');
+    expect(studentProfiles).not.toMatch(/"grade" varchar/);
   });
 });

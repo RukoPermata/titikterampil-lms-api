@@ -16,6 +16,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '../../common/auth';
+import { isEducationLevel } from '../../common/grades';
 import { Allow, IsInt, isUUID, Min } from 'class-validator';
 import { CbtService, type Student } from './cbt.service';
 
@@ -26,10 +27,7 @@ const CurrentStudent = createParamDecorator(
       .switchToHttp()
       .getRequest<{ user?: Student & { role: string } }>();
     if (!user || !isUUID(user.id)) throw new UnauthorizedException();
-    if (
-      user.role !== 'student' ||
-      !['SD', 'SMP', 'SMA', 'Umum'].includes(user.level)
-    )
+    if (user.role !== 'student' || !isEducationLevel(user.level))
       throw new ForbiddenException();
     return { id: user.id, level: user.level };
   },

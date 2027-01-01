@@ -1,6 +1,7 @@
 CREATE TYPE "auth_provider" AS ENUM('local', 'google');--> statement-breakpoint
 CREATE TYPE "user_role" AS ENUM('student', 'teacher', 'admin');--> statement-breakpoint
 CREATE TYPE "education_level" AS ENUM('SD', 'SMP', 'SMA', 'Umum');--> statement-breakpoint
+CREATE TYPE "grade" AS ENUM('4', '5', '6', '7', '8', '9', '10', '11', '12', 'Gap Year', 'Umum');--> statement-breakpoint
 CREATE TYPE "grading_status" AS ENUM('Perlu Dinilai', 'Selesai');--> statement-breakpoint
 CREATE TABLE "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -21,7 +22,7 @@ CREATE TABLE "student_profiles" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"user_id" uuid NOT NULL UNIQUE,
 	"level" "education_level" NOT NULL,
-	"grade" varchar(20) NOT NULL,
+	"grade" "grade" NOT NULL,
 	"stream" varchar(50),
 	"readiness" varchar(50),
 	"study_targets" jsonb DEFAULT '[]' NOT NULL,

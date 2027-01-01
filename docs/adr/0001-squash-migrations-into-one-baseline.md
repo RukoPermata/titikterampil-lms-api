@@ -45,6 +45,17 @@ correct `users`) was rejected: nothing in this repo can consume the legacy
 `users` shape, and an additive path would carry the divergence — and the
 `serial` id that the real schema replaces with a `uuid` — forever.
 
+**Update (2027-01-02, #34).** The baseline was regenerated again by grade
+normalisation (#34, ADR-0002), which added the `grade` enum and changed
+`student_profiles.grade` from `varchar(20)` to `"grade" "grade" NOT NULL`. The
+baseline therefore now creates **five** enum types — `user_role`,
+`auth_provider`, `education_level`, `grade`, `grading_status` — so the "all four
+enum types" statement in Decision and the "all four enums" statement in
+Consequences describe the state before #34. The eleven tables are unchanged,
+and `src/database/migrations.spec.ts` was updated to pin the five enum types
+(including `grade`'s exact values and that `student_profiles.grade` is typed
+`grade`, not `varchar`).
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

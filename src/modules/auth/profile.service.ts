@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import type { AuthenticatedUser } from '../../common/auth';
+import { type EducationLevel, type Grade, toGrade } from '../../common/grades';
 import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
 import {
@@ -10,24 +11,32 @@ import {
   usersTable,
 } from '../../database/schema';
 import { OnboardingDto } from './dto/onboarding.dto';
-import { type EducationLevel } from './dto/register.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
-export const KELAS_PER_JENJANG: Record<EducationLevel, string[]> = {
-  SD: ['4', '5', '6'],
-  SMP: ['7', '8', '9'],
-  SMA: ['10', '11', '12', 'Gap Year'],
-  Umum: ['Umum'],
-};
-
-/** Memastikan pasangan jenjang pendidikan dan tingkat kelas konsisten. */
-export function validasiJenjangKelas(level: EducationLevel, grade: string) {
-  const daftarKelas = KELAS_PER_JENJANG[level] ?? [];
-  if (!daftarKelas.includes(String(grade))) {
+/**
+ * Memastikan pasangan jenjang pendidikan dan tingkat kelas konsisten dan
+ * mengembalikan kelas dalam penulisan bakunya.
+ *
+ * Penormaan di sini ada untuk nilai lama yang datang dari sesi
+ * (`authUser.grade`, snapshot sebelum enum): nilai seperti itu bisa belum
+ * berpenulisan baku, dan kelas yang tidak bisa dinormalkan tetap ditolak. Nilai
+ * dari DTO tidak perlu dinormalkan di sini — DTO hanya meloloskan penulisan
+ * baku lewat `@IsIn(GRADES)`, jadi bagi DTO `toGrade` hanya memeriksa
+ * kesesuaian jenjang-kelas.
+ * @param level Jenjang pendidikan.
+ * @param grade Kelas, boleh dalam penulisan lama ("Kelas 12"); dinormalkan.
+ */
+export function validasiJenjangKelas(
+  level: EducationLevel,
+  grade: unknown,
+): Grade {
+  const baku = toGrade(level, grade);
+  if (!baku) {
     throw new BadRequestException(
-      `Pilihan kelas ${grade} tidak sesuai dengan jenjang ${level}.`,
+      `Pilihan kelas ${String(grade)} tidak sesuai dengan jenjang ${level}.`,
     );
   }
+  return baku;
 }
 
 /** Menghapus field passwordHash sebelum data user dikirim ke klien. */
@@ -44,9 +53,13 @@ export class ProfileService {
   constructor(@Inject(DRIZZLE_DB) private readonly db: DrizzleDB) {}
 
   async saveOnboarding(authUser: AuthenticatedUser, dto: OnboardingDto) {
-    const targetLevel = dto.level ?? authUser.level ?? 'SMA';
-    const targetGrade = dto.grade ?? authUser.grade ?? '12';
-    validasiJenjangKelas(targetLevel, targetGrade);
+    const targetLevel: EducationLevel = dto.level ?? authUser.level ?? 'SMA';
+    // Kelas pada sesi bisa berupa nilai lama, jadi `validasiJenjangKelas`
+    // mengembalikan penulisan bakunya sebelum disimpan.
+    const targetGrade = validasiJenjangKelas(
+      targetLevel,
+      dto.grade ?? authUser.grade ?? '12',
+    );
 
     const studyTargets = this.bersihkanTargetStudi(
       dto.studyTargets,
@@ -80,7 +93,7 @@ export class ProfileService {
           .update(studentProfilesTable)
           .set({
             level: targetLevel,
-            grade: String(targetGrade),
+            grade: targetGrade,
             stream: dto.stream ?? existingProfile.stream,
             readiness: dto.readiness ?? existingProfile.readiness,
             studyTargets:
@@ -98,7 +111,7 @@ export class ProfileService {
           .values({
             userId: authUser.id,
             level: targetLevel,
-            grade: String(targetGrade),
+            grade: targetGrade,
             stream: dto.stream ?? null,
             readiness: dto.readiness ?? null,
             studyTargets,
@@ -121,7 +134,7 @@ export class ProfileService {
   }
 
   async updateProfile(authUser: AuthenticatedUser, dto: UpdateProfileDto) {
-    validasiJenjangKelas(dto.level, dto.grade);
+    const grade = validasiJenjangKelas(dto.level, dto.grade);
 
     const studyTargets = this.bersihkanTargetStudi(dto.studyTargets, dto.level);
     const cleanedWa = dto.whatsapp.trim().replace(/[\s-]/g, '');
@@ -151,7 +164,7 @@ export class ProfileService {
             .update(studentProfilesTable)
             .set({
               level: dto.level,
-              grade: String(dto.grade),
+              grade,
               stream: dto.stream ?? existingProfile.stream,
               readiness: dto.readiness ?? existingProfile.readiness,
               studyTargets:
@@ -169,7 +182,7 @@ export class ProfileService {
             .values({
               userId: authUser.id,
               level: dto.level,
-              grade: String(dto.grade),
+              grade,
               stream: dto.stream ?? null,
               readiness: dto.readiness ?? null,
               studyTargets,

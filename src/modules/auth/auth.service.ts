@@ -57,7 +57,7 @@ export class AuthService {
 
   // Registrasi akun siswa baru + simpan profil jenjang + buat sesi login
   async register(dto: RegisterDto, meta?: SessionClientMeta) {
-    validasiJenjangKelas(dto.level, dto.grade);
+    const grade = validasiJenjangKelas(dto.level, dto.grade);
 
     const email = dto.email.trim().toLowerCase();
     const whatsapp = dto.whatsapp.trim().replace(/[\s-]/g, '');
@@ -94,7 +94,7 @@ export class AuthService {
         .values({
           userId: userBaru.id,
           level: dto.level,
-          grade: String(dto.grade),
+          grade,
         })
         .returning();
 
@@ -383,7 +383,7 @@ export class AuthService {
           authUser.role === 'student' && authUser.level
             ? {
                 level: authUser.level,
-                grade: authUser.grade ?? '',
+                grade: authUser.grade ?? null,
                 stream: authUser.stream ?? null,
                 readiness: authUser.readiness ?? null,
                 studyTargets: authUser.studyTargets ?? [],

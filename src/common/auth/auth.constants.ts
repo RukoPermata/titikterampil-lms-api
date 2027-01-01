@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CookieOptions, Request } from 'express';
+import type { EducationLevel, Grade } from '../grades';
 
 export const SESSION_COOKIE_NAME = 'tt_session';
 export const OAUTH_STATE_COOKIE_NAME = 'tt_oauth_state';
@@ -8,7 +9,8 @@ export const OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
 
 export type UserRole = 'student' | 'teacher' | 'admin';
 export type AuthProvider = 'local' | 'google';
-export type StudentLevel = 'SD' | 'SMP' | 'SMA' | 'Umum';
+/** Jenjang pendidikan pengguna; alias dari `EducationLevel` (ADR-0002). */
+export type StudentLevel = EducationLevel;
 
 /** Identitas pengguna terverifikasi yang disuntikkan ke req.user oleh SessionAuthMiddleware. */
 export interface AuthenticatedUser {
@@ -21,7 +23,7 @@ export interface AuthenticatedUser {
   isMember: boolean;
   onboardingCompleted: boolean;
   level?: StudentLevel;
-  grade?: string;
+  grade?: Grade;
   stream?: string | null;
   readiness?: string | null;
   studyTargets?: string[];

@@ -7,7 +7,17 @@ import {
   Matches,
   MaxLength,
 } from 'class-validator';
-import { ALLOWED_LEVELS, type EducationLevel } from './register.dto';
+import {
+  EDUCATION_LEVELS,
+  GRADE_LEVEL_MESSAGE,
+  GRADE_MESSAGE,
+  GRADES,
+  IsGradeForLevel,
+  LEVEL_MESSAGE,
+  ToGradeText,
+  type EducationLevel,
+  type Grade,
+} from '../../../common/grades';
 
 export const ALLOWED_STREAMS = ['Saintek', 'Soshum', 'Campuran'] as const;
 export type StudyStream = (typeof ALLOWED_STREAMS)[number];
@@ -29,19 +39,19 @@ export class OnboardingDto {
   whatsapp?: string;
 
   @IsOptional()
-  @IsIn(ALLOWED_LEVELS, {
-    message: 'Jenjang pendidikan harus salah satu dari SD, SMP, SMA, atau Umum.',
-  })
+  @IsIn(EDUCATION_LEVELS, { message: LEVEL_MESSAGE })
   level?: EducationLevel;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(20)
-  grade?: string;
+  @ToGradeText()
+  @IsIn(GRADES, { message: GRADE_MESSAGE })
+  @IsGradeForLevel({ message: GRADE_LEVEL_MESSAGE })
+  grade?: Grade;
 
   @IsOptional()
   @IsIn(ALLOWED_STREAMS, {
-    message: 'Rumpun belajar harus salah satu dari Saintek, Soshum, atau Campuran.',
+    message:
+      'Rumpun belajar harus salah satu dari Saintek, Soshum, atau Campuran.',
   })
   stream?: StudyStream;
 

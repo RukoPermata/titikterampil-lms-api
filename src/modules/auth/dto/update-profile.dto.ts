@@ -9,12 +9,22 @@ import {
   MaxLength,
 } from 'class-validator';
 import {
+  EDUCATION_LEVELS,
+  GRADE_LEVEL_MESSAGE,
+  GRADE_MESSAGE,
+  GRADES,
+  IsGradeForLevel,
+  LEVEL_MESSAGE,
+  ToGradeText,
+  type EducationLevel,
+  type Grade,
+} from '../../../common/grades';
+import {
   ALLOWED_READINESS,
   ALLOWED_STREAMS,
   type ReadinessLevel,
   type StudyStream,
 } from './onboarding.dto';
-import { ALLOWED_LEVELS, type EducationLevel } from './register.dto';
 
 /** Data pembaruan profil peserta (Layar 15 / FR-07 & FR-08). */
 export class UpdateProfileDto {
@@ -29,19 +39,18 @@ export class UpdateProfileDto {
   })
   whatsapp: string;
 
-  @IsIn(ALLOWED_LEVELS, {
-    message: 'Jenjang pendidikan harus salah satu dari SD, SMP, SMA, atau Umum.',
-  })
+  @IsIn(EDUCATION_LEVELS, { message: LEVEL_MESSAGE })
   level: EducationLevel;
 
-  @IsString()
-  @IsNotEmpty({ message: 'Tingkat kelas wajib diisi.' })
-  @MaxLength(20)
-  grade: string;
+  @ToGradeText()
+  @IsIn(GRADES, { message: GRADE_MESSAGE })
+  @IsGradeForLevel({ message: GRADE_LEVEL_MESSAGE })
+  grade: Grade;
 
   @IsOptional()
   @IsIn(ALLOWED_STREAMS, {
-    message: 'Rumpun belajar harus salah satu dari Saintek, Soshum, atau Campuran.',
+    message:
+      'Rumpun belajar harus salah satu dari Saintek, Soshum, atau Campuran.',
   })
   stream?: StudyStream;
 

@@ -7,9 +7,19 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import {
+  EDUCATION_LEVELS,
+  GRADE_LEVEL_MESSAGE,
+  GRADE_MESSAGE,
+  GRADES,
+  IsGradeForLevel,
+  LEVEL_MESSAGE,
+  ToGradeText,
+  type EducationLevel,
+  type Grade,
+} from '../../../common/grades';
 
-export const ALLOWED_LEVELS = ['SD', 'SMP', 'SMA', 'Umum'] as const;
-export type EducationLevel = (typeof ALLOWED_LEVELS)[number];
+export type { EducationLevel, Grade };
 
 /** Data input yang divalidasi otomatis oleh ValidationPipe saat registrasi siswa. */
 export class RegisterDto {
@@ -34,12 +44,11 @@ export class RegisterDto {
   })
   whatsapp: string;
 
-  @IsIn(ALLOWED_LEVELS, {
-    message: 'Jenjang pendidikan harus salah satu dari SD, SMP, SMA, atau Umum.',
-  })
+  @IsIn(EDUCATION_LEVELS, { message: LEVEL_MESSAGE })
   level: EducationLevel;
 
-  @IsString()
-  @IsNotEmpty({ message: 'Tingkat kelas wajib diisi.' })
-  grade: string;
+  @ToGradeText()
+  @IsIn(GRADES, { message: GRADE_MESSAGE })
+  @IsGradeForLevel({ message: GRADE_LEVEL_MESSAGE })
+  grade: Grade;
 }

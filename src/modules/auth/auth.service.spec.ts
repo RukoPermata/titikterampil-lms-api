@@ -200,7 +200,9 @@ describe('AuthService', () => {
         values: jest.fn().mockReturnValue({
           returning: jest
             .fn()
-            .mockResolvedValue([{ id: '11111111-1111-4111-8111-111111111111' }]),
+            .mockResolvedValue([
+              { id: '11111111-1111-4111-8111-111111111111' },
+            ]),
         }),
       }),
     };
@@ -489,5 +491,30 @@ describe('AuthService', () => {
     expect(logoutRes.status).toBe('success');
     expect(setMock).toHaveBeenCalledTimes(1);
     expect(whereMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('/me mengembalikan grade null bila profil belum punya kelas', () => {
+    // Kontrak ini disengaja (ADR-0002): tidak ada teks kosong, dan lms-web
+    // memakai `profile?.grade || '12'` sebagai gantinya.
+    const service = new AuthService(
+      {} as unknown as DrizzleDB,
+      createMockMailService(),
+    );
+    const me = service.getCurrentUser({
+      id: 'uuid-user-2',
+      fullname: 'Siti Aminah',
+      email: 'siti@example.com',
+      whatsapp: null,
+      role: 'student',
+      authProvider: 'local',
+      isMember: false,
+      onboardingCompleted: false,
+      level: 'SMA',
+      sessionId: 'session-2',
+    });
+
+    expect(me.data.profile?.level).toBe('SMA');
+    // `toBeNull` ketat: `toBe(undefined)` atau `''` harus gagal di sini.
+    expect(me.data.profile?.grade).toBeNull();
   });
 });

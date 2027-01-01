@@ -8,6 +8,10 @@ import {
   SessionAuthMiddleware,
 } from './common/auth';
 import { DRIZZLE_DB } from './database/database.constants';
+import { AuthController } from './modules/auth/auth.controller';
+import { AuthService } from './modules/auth/auth.service';
+import { GoogleOAuthService } from './modules/auth/google-oauth.service';
+import { ProfileService } from './modules/auth/profile.service';
 import { CbtController } from './modules/cbt/cbt.controller';
 import { CbtService } from './modules/cbt/cbt.service';
 import { GradingController } from './modules/grading/grading.controller';
@@ -74,12 +78,16 @@ function fakeDb(rowsByHash: Map<string, Record<string, unknown>>) {
 async function createApp(
   sessionByTokenHash: Map<string, Record<string, unknown>>,
   services: Partial<
-    Record<'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt', unknown>
+    Record<
+      'auth' | 'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt',
+      unknown
+    >
   > = {},
 ) {
   const db = fakeDb(sessionByTokenHash);
   const moduleRef = await Test.createTestingModule({
     controllers: [
+      AuthController,
       TryoutsController,
       QuestionsController,
       VouchersController,
@@ -101,6 +109,12 @@ async function createApp(
       },
       { provide: CbtService, useValue: services.cbt ?? {} },
       { provide: GradingService, useValue: {} },
+      // `AuthController` menyuntik ketiga layanan ini di konstruktornya; cukup
+      // stub karena hanya `GET /api/auth/me` yang dipanggil di sini dan itu
+      // membaca `req.user` tanpa menyentuh database.
+      { provide: AuthService, useValue: services.auth ?? {} },
+      { provide: GoogleOAuthService, useValue: {} },
+      { provide: ProfileService, useValue: {} },
       AuthGuard,
       RolesGuard,
     ],
@@ -128,13 +142,22 @@ const VOUCHER_ID = '11111111-1111-4111-8111-111111111111';
 // Token mentah dikirim lewat cookie; middleware mencari hash SHA-256-nya di database.
 const ANONYMOUS = { hash: 'h-anonim' };
 const STUDENT = { hash: 'h-student', role: 'student' };
+const GRADELESS_STUDENT = {
+  hash: 'h-student-nograde',
+  role: 'student',
+  grade: null,
+};
 const TEACHER = { hash: 'h-teacher', role: 'teacher' };
 const ADMIN = { hash: 'h-admin', role: 'admin' };
 
 describe('Batas API — autentikasi dan otorisasi modul', () => {
   let app: INestApplication;
   let baseUrl: string;
-  const sessionFor = (who: { hash: string; role?: string }) =>
+  const sessionFor = (who: {
+    hash: string;
+    role?: string;
+    grade?: string | null;
+  }) =>
     who.role
       ? new Map([
           [
@@ -150,7 +173,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
               isMember: false,
               onboardingCompleted: true,
               level: 'SMA',
-              grade: '12',
+              grade: who.grade === undefined ? '12' : who.grade,
               stream: null,
               readiness: null,
               studyTargets: [],
@@ -160,9 +183,12 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       : new Map();
 
   async function boot(
-    who: { hash: string; role?: string },
+    who: { hash: string; role?: string; grade?: string | null },
     services: Partial<
-      Record<'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt', unknown>
+      Record<
+        'auth' | 'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt',
+        unknown
+      >
     > = {},
   ) {
     const created = await createApp(sessionFor(who), services);
@@ -311,5 +337,40 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       headers: headers(STUDENT),
     });
     expect(write.status).toBe(403);
+  });
+
+  it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {
+    // `AuthController` kini ikut di-boot; `AuthService` di-stub ke implementasi
+    // asli `getCurrentUser` supaya kontrak profil diuji lewat jalur HTTP:
+    // `req.user` dari middleware jadi `profile.grade` di respons.
+    await boot(ANONYMOUS);
+    const anonymous = await fetch(`${baseUrl}/api/auth/me`);
+    expect(anonymous.status).toBe(401);
+
+    const getCurrentUser = (user: unknown) =>
+      new AuthService({} as never, {} as never).getCurrentUser(user as never);
+    await boot(STUDENT, { auth: { getCurrentUser } });
+    const response = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: headers(STUDENT),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: { profile: { level: string; grade: string | null } };
+    };
+    expect(body.data.profile.level).toBe('SMA');
+    expect(body.data.profile.grade).toBe('12');
+
+    // Sesi tanpa kelas: `grade` adalah `null` di respons, bukan string kosong
+    // (ADR-0002 "Consequences"). Inilah satu-satunya perubahan kontrak yang
+    // benar-benar terlihat klien.
+    await boot(GRADELESS_STUDENT, { auth: { getCurrentUser } });
+    const gradeless = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: headers(GRADELESS_STUDENT),
+    });
+    expect(gradeless.status).toBe(200);
+    const gradelessBody = (await gradeless.json()) as {
+      data: { profile: { level: string; grade: string | null } };
+    };
+    expect(gradelessBody.data.profile.grade).toBeNull();
   });
 });
