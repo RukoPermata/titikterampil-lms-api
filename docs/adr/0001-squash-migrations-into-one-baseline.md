@@ -109,6 +109,29 @@ fifteen tables, the seven enum types, `material_type`'s exact values, the
 position index, and the two foreign keys. The "fourteen tables" wording above
 describes the state before #44.
 
+**Update (2027-01-02, #45).** The baseline was regenerated once more by the
+assignments seam (#45): `src/database/schema/assignments.schema.ts` adds the
+sixteenth table `assignments` (`class_id` FK to `classes` with
+`ON DELETE CASCADE`, `title` varchar(255), `instructions` text NOT NULL,
+**nullable** `due_at` timestamptz, nullable `created_by` FK to `users` with
+`ON DELETE SET NULL`, timestamps, plus the index
+`assignments_class_due_at` on `(class_id, due_at)` for the per-class listing
+ordered by due date) and the seventeenth table `assignment_submissions`
+(`assignment_id` FK to `assignments` with `ON DELETE CASCADE`, `student_id` FK
+to `users` with `ON DELETE CASCADE`, `answer` text NOT NULL, `submitted_at`,
+`updated_at`, the **unique index**
+`assignment_submissions_assignment_student_unique` on
+`(assignment_id, student_id)` so one student submits an assignment at most
+once, and `assignment_submissions_student_id` on `student_id`). No enum was
+added: the grading columns for assignment submissions (`score`, `feedback`,
+`graded_at`, `graded_by`) are ticket #46, not #45, and the tryout essay queue
+(`essay_submissions`) is deliberately not reused or reshaped. The baseline is
+now `drizzle/20270101215308_baseline/`; `src/database/migrations.spec.ts` pins
+the seventeen tables, the seven enum types, the unique index, the `student_id`
+index, the `class_id`/`due_at` index, the four foreign keys, the nullable
+`due_at` and the absence of `score`/`feedback` on `assignment_submissions`.
+The "fifteen tables" wording above describes the state before #45.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

@@ -4,6 +4,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { SessionAuthMiddleware } from './common/auth';
 import { DatabaseModule } from './database/database.module';
+import { AssignmentsModule } from './modules/assignments/assignments.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CbtModule } from './modules/cbt/cbt.module';
 import { ClassesModule } from './modules/classes/classes.module';
@@ -29,6 +30,7 @@ import { UsersModule } from './modules/users/users.module';
     GradingModule,
     ClassesModule,
     MaterialsModule,
+    AssignmentsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

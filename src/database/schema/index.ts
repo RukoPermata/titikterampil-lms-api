@@ -11,3 +11,4 @@ export * from './questions.schema';
 export * from './classes.schema';
 export * from './class-enrollments.schema';
 export * from './class-materials.schema';
+export * from './assignments.schema';

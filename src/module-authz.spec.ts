@@ -14,6 +14,9 @@ import {
   SessionAuthMiddleware,
 } from './common/auth';
 import { DRIZZLE_DB } from './database/database.constants';
+import { AssignmentsController } from './modules/assignments/assignments.controller';
+import { AssignmentsService } from './modules/assignments/assignments.service';
+import { ClassAssignmentsController } from './modules/assignments/class-assignments.controller';
 import { AuthController } from './modules/auth/auth.controller';
 import { AuthService } from './modules/auth/auth.service';
 import { GoogleOAuthService } from './modules/auth/google-oauth.service';
@@ -99,7 +102,8 @@ async function createApp(
       | 'cbt'
       | 'transactions'
       | 'classes'
-      | 'materials',
+      | 'materials'
+      | 'assignments',
       unknown
     >
   > = {},
@@ -119,6 +123,8 @@ async function createApp(
       GradingController,
       ClassesController,
       MaterialsController,
+      ClassAssignmentsController,
+      AssignmentsController,
     ],
     providers: [
       { provide: DRIZZLE_DB, useValue: db },
@@ -135,6 +141,7 @@ async function createApp(
       { provide: GradingService, useValue: {} },
       { provide: ClassesService, useValue: services.classes ?? {} },
       { provide: MaterialsService, useValue: services.materials ?? {} },
+      { provide: AssignmentsService, useValue: services.assignments ?? {} },
       // `AuthController` menyuntik ketiga layanan ini di konstruktornya; cukup
       // stub karena hanya `GET /api/auth/me` yang dipanggil di sini dan itu
       // membaca `req.user` tanpa menyentuh database.
@@ -1061,6 +1068,450 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       },
     );
     expect(ghost.status).toBe(404);
+  });
+
+  it('tugas kelas: baca sesi mana pun, tulis pengajar pemilik kelas atau admin (#45)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const ASSIGNMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const tugas = {
+      id: ASSIGNMENT_ID,
+      classId: CLASS_ID,
+      title: 'Latihan persamaan linear',
+      instructions: 'Jelaskan langkah menyelesaikan persamaan 2x + 4 = 10.',
+      dueAt: '2027-01-03T23:59:00.000Z',
+      createdBy: VOUCHER_ID,
+      createdAt: '2027-01-02T01:00:00.000Z',
+      updatedAt: '2027-01-02T01:00:00.000Z',
+    };
+
+    // Penelepon anonim ditolak 401 sebelum menyentuh layanan — sub-rute kelas
+    // maupun rute tugas.
+    await boot(ANONYMOUS);
+    for (const [method, path] of [
+      ['GET', `/api/classes/${CLASS_ID}/assignments`],
+      ['POST', `/api/classes/${CLASS_ID}/assignments`],
+      ['PATCH', `/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`],
+      ['DELETE', `/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`],
+      ['GET', `/api/assignments/${ASSIGNMENT_ID}`],
+      ['GET', `/api/assignments/${ASSIGNMENT_ID}/submissions`],
+      ['GET', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
+      ['POST', `/api/assignments/${ASSIGNMENT_ID}/submissions`],
+      ['PATCH', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+
+    // Peserta dan pengajar boleh membaca daftar tugas kelas dan detail tugas
+    // (sesi mana pun — sama dengan aturan baca kelas/materi)...
+    const findAll = jest.fn().mockResolvedValue([tugas]);
+    const findOne = jest.fn().mockResolvedValue(tugas);
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who, { assignments: { findAll, findOne } });
+      const list = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/assignments`,
+        {
+          headers: headers(who),
+        },
+      );
+      expect([who.role, 'GET /classes/:id/assignments', list.status]).toEqual([
+        who.role,
+        'GET /classes/:id/assignments',
+        200,
+      ]);
+      const body = (await list.json()) as {
+        status: string;
+        data: Array<{ id: string; dueAt: string | null }>;
+      };
+      expect(body.status).toBe('success');
+      expect(body.data[0]).toMatchObject({ id: ASSIGNMENT_ID });
+      const detail = await fetch(
+        `${baseUrl}/api/assignments/${ASSIGNMENT_ID}`,
+        {
+          headers: headers(who),
+        },
+      );
+      expect([who.role, 'GET /assignments/:id', detail.status]).toEqual([
+        who.role,
+        'GET /assignments/:id',
+        200,
+      ]);
+    }
+    expect(findAll).toHaveBeenCalledWith(CLASS_ID);
+    expect(findOne).toHaveBeenCalledWith(ASSIGNMENT_ID);
+
+    // ...tetapi peserta tidak boleh membuat, mengubah, atau menghapus tugas.
+    await app.close();
+    await boot(STUDENT);
+    for (const [method, path] of [
+      ['POST', `/api/classes/${CLASS_ID}/assignments`],
+      ['PATCH', `/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`],
+      ['DELETE', `/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: method === 'DELETE' ? undefined : JSON.stringify({ title: 'ab' }),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 403]);
+    }
+
+    // Pengajar membuat tugas untuk kelasnya: body diteruskan ke layanan
+    // bersama identitas sesi (dari `@CurrentUser()`, bukan dari body).
+    const create = jest.fn().mockResolvedValue(tugas);
+    const update = jest
+      .fn()
+      .mockResolvedValue({ ...tugas, title: 'Judul Baru' });
+    const remove = jest.fn().mockResolvedValue({
+      message: 'Tugas berhasil dihapus',
+      data: tugas,
+    });
+    await app.close();
+    await boot(TEACHER, { assignments: { create, update, remove } });
+
+    const created = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/assignments`,
+      {
+        method: 'POST',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '  Latihan persamaan linear  ',
+          instructions: 'Jelaskan langkah menyelesaikan persamaan 2x + 4 = 10.',
+          dueAt: '2027-01-03T23:59:00Z',
+        }),
+      },
+    );
+    expect(created.status).toBe(201);
+    expect(create).toHaveBeenCalledWith(
+      CLASS_ID,
+      {
+        title: 'Latihan persamaan linear',
+        instructions: 'Jelaskan langkah menyelesaikan persamaan 2x + 4 = 10.',
+        dueAt: '2027-01-03T23:59:00Z',
+      },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const createdBody = (await created.json()) as {
+      status: string;
+      data: { id: string };
+    };
+    expect(createdBody).toMatchObject({ status: 'success' });
+    expect(createdBody.data.id).toBe(ASSIGNMENT_ID);
+
+    const patched = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dueAt: null }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(
+      CLASS_ID,
+      ASSIGNMENT_ID,
+      { dueAt: null },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+
+    const deleted = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/assignments/${ASSIGNMENT_ID}`,
+      { method: 'DELETE', headers: headers(TEACHER) },
+    );
+    expect(deleted.status).toBe(200);
+    expect(remove).toHaveBeenCalledWith(
+      CLASS_ID,
+      ASSIGNMENT_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const deletedBody = (await deleted.json()) as {
+      message: string;
+      data: { id: string };
+    };
+    expect(deletedBody).toMatchObject({
+      message: 'Tugas berhasil dihapus',
+      data: { id: ASSIGNMENT_ID },
+    });
+
+    // Body yang bentuknya salah ditolak DTO sebelum layanan dipanggil: tenggat
+    // tanggal saja (tanpa jam), tenggat bukan ISO, judul pendek, petunjuk kosong.
+    for (const body of [
+      {},
+      { title: 'ab', instructions: 'Isi.', dueAt: '2027-01-03T23:59:00Z' },
+      {
+        title: 'Latihan',
+        instructions: 'Isi.',
+        dueAt: '2027-01-03',
+      },
+      { title: 'Latihan', instructions: 'Isi.', dueAt: 'besok' },
+      { title: 'Latihan', instructions: '   ' },
+    ]) {
+      const invalid = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/assignments`,
+        {
+          method: 'POST',
+          headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(invalid.status).toBe(400);
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+
+    // Admin juga boleh menulis tugas kelas mana pun.
+    const adminCreate = jest.fn().mockResolvedValue(tugas);
+    await app.close();
+    await boot(ADMIN, { assignments: { create: adminCreate } });
+    const adminPost = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/assignments`,
+      {
+        method: 'POST',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Latihan persamaan linear',
+          instructions: 'Jelaskan langkah menyelesaikan persamaan 2x + 4 = 10.',
+        }),
+      },
+    );
+    expect(adminPost.status).toBe(201);
+    expect(adminCreate).toHaveBeenCalledWith(
+      CLASS_ID,
+      {
+        title: 'Latihan persamaan linear',
+        instructions: 'Jelaskan langkah menyelesaikan persamaan 2x + 4 = 10.',
+      },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'admin' }),
+    );
+  });
+
+  it('tugas kelas: pengajar kelas lain ditolak 403 di layanan (#45)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const ASSIGNMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    // Pengajar bukan pemilik kelas: layanan menolak 403 lewat jalur HTTP.
+    const create = jest
+      .fn()
+      .mockRejectedValue(
+        new ForbiddenException(
+          'Anda bukan pengajar kelas ini; tugas kelas lain tidak dapat diubah.',
+        ),
+      );
+    await boot(TEACHER, { assignments: { create } });
+    const bukanPemilik = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/assignments`,
+      {
+        method: 'POST',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Tugas Kelas Lain',
+          instructions: 'Isi.',
+        }),
+      },
+    );
+    expect(bukanPemilik.status).toBe(403);
+
+    // Aturan tenggat tinggal di layanan: tenggat yang sudah lewat ditolak 400
+    // dengan pesan Indonesia lewat jalur HTTP.
+    const submit = jest
+      .fn()
+      .mockRejectedValue(new BadRequestException('Tenggat tugas sudah lewat.'));
+    await app.close();
+    await boot(STUDENT, { assignments: { submit } });
+    const lewatTenggat = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      {
+        method: 'POST',
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: 'x = 3' }),
+      },
+    );
+    expect(lewatTenggat.status).toBe(400);
+
+    // Tugas yang tidak ada → 404 dari layanan.
+    const findOne = jest
+      .fn()
+      .mockRejectedValue(
+        new NotFoundException(
+          `Tugas dengan ID ${ASSIGNMENT_ID} tidak ditemukan.`,
+        ),
+      );
+    await app.close();
+    await boot(TEACHER, { assignments: { findOne } });
+    const ghost = await fetch(`${baseUrl}/api/assignments/${ASSIGNMENT_ID}`, {
+      headers: headers(TEACHER),
+    });
+    expect(ghost.status).toBe(404);
+  });
+
+  it('tugas kelas: id bukan uuid ditolak 400 oleh ParseUUIDPipe sebelum layanan (#45)', async () => {
+    const findAll = jest.fn().mockResolvedValue([]);
+    const findOne = jest.fn().mockResolvedValue({ id: 'x' });
+    await boot(TEACHER, { assignments: { findAll, findOne } });
+
+    // Jalur pengajar; `submissions/me` hanya untuk peserta (peran diperiksa
+    // guard sebelum pipa uuid), jadi diuji di blok pengumpulan.
+    for (const path of [
+      '/api/classes/bukan-uuid/assignments',
+      '/api/assignments/bukan-uuid',
+      '/api/assignments/bukan-uuid/submissions',
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: headers(TEACHER),
+      });
+      expect([path, response.status]).toEqual([path, 400]);
+    }
+    expect(findAll).not.toHaveBeenCalled();
+    expect(findOne).not.toHaveBeenCalled();
+  });
+
+  it('pengumpulan tugas: peserta mengumpulkan, pengajar melihat, peran lintas jalur ditolak 403 (#45)', async () => {
+    const ASSIGNMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const SUBMISSION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const pengumpulan = {
+      id: SUBMISSION_ID,
+      assignmentId: ASSIGNMENT_ID,
+      studentId: VOUCHER_ID,
+      studentName: 'Ani',
+      studentEmail: 'ani@example.test',
+      answer: 'x = 3',
+      submittedAt: '2027-01-02T02:00:00.000Z',
+      updatedAt: '2027-01-02T02:00:00.000Z',
+    };
+
+    // Peserta mengumpulkan jawaban teks: body hanya `{ answer }`, peserta dari
+    // sesi — jawaban di-trim DTO sebelum sampai ke layanan.
+    const submit = jest.fn().mockResolvedValue(pengumpulan);
+    const getMySubmission = jest.fn().mockResolvedValue(null);
+    const updateMySubmission = jest.fn().mockResolvedValue({
+      ...pengumpulan,
+      answer: 'x = 3 (revisi)',
+    });
+    await boot(STUDENT, {
+      assignments: { submit, getMySubmission, updateMySubmission },
+    });
+
+    const submitted = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      {
+        method: 'POST',
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: '  x = 3  ' }),
+      },
+    );
+    expect(submitted.status).toBe(201);
+    expect(submit).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      'x = 3',
+      expect.objectContaining({ id: VOUCHER_ID, role: 'student' }),
+    );
+    const submittedBody = (await submitted.json()) as {
+      status: string;
+      data: { id: string };
+    };
+    expect(submittedBody).toMatchObject({ status: 'success' });
+    expect(submittedBody.data.id).toBe(SUBMISSION_ID);
+
+    // Belum mengumpulkan → `{ status: 'success', data: null }`, bukan 404.
+    const belum = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/me`,
+      { headers: headers(STUDENT) },
+    );
+    expect(belum.status).toBe(200);
+    expect(await belum.json()).toEqual({ status: 'success', data: null });
+    expect(getMySubmission).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'student' }),
+    );
+
+    // Ganti jawaban lewat PATCH .../submissions/me.
+    const revised = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/me`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: ' x = 3 (revisi) ' }),
+      },
+    );
+    expect(revised.status).toBe(200);
+    expect(updateMySubmission).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      'x = 3 (revisi)',
+      expect.objectContaining({ id: VOUCHER_ID, role: 'student' }),
+    );
+
+    // Jawaban kosong ditolak DTO sebelum layanan dipanggil.
+    const kosong = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      {
+        method: 'POST',
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: '   ' }),
+      },
+    );
+    expect(kosong.status).toBe(400);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // Peserta tidak boleh membaca daftar pengumpulan (jawaban peserta lain).
+    const listSebagaiPeserta = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      { headers: headers(STUDENT) },
+    );
+    expect(listSebagaiPeserta.status).toBe(403);
+
+    // Pengajar melihat daftar pengumpulan kelasnya; pengajar tidak
+    // mengumpulkan dan tidak punya "me".
+    const listSubmissions = jest.fn().mockResolvedValue([pengumpulan]);
+    await app.close();
+    await boot(TEACHER, { assignments: { listSubmissions } });
+    const list = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      { headers: headers(TEACHER) },
+    );
+    expect(list.status).toBe(200);
+    expect(listSubmissions).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const listBody = (await list.json()) as {
+      status: string;
+      data: Array<{ studentName: string }>;
+    };
+    expect(listBody.status).toBe('success');
+    expect(listBody.data[0].studentName).toBe('Ani');
+
+    for (const [method, path] of [
+      ['POST', `/api/assignments/${ASSIGNMENT_ID}/submissions`],
+      ['PATCH', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
+      ['GET', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body:
+          method === 'GET' ? undefined : JSON.stringify({ answer: 'x = 3' }),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 403]);
+    }
+
+    // Admin boleh membaca daftar pengumpulan; admin tidak mengumpulkan.
+    const adminList = jest.fn().mockResolvedValue([pengumpulan]);
+    await app.close();
+    await boot(ADMIN, { assignments: { listSubmissions: adminList } });
+    const adminRead = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      { headers: headers(ADMIN) },
+    );
+    expect(adminRead.status).toBe(200);
+    const adminPost = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions`,
+      {
+        method: 'POST',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer: 'x = 3' }),
+      },
+    );
+    expect(adminPost.status).toBe(403);
   });
 
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {

@@ -45,6 +45,8 @@ const APPLICATION_TABLES = [
   'classes',
   'class_enrollments',
   'class_materials',
+  'assignments',
+  'assignment_submissions',
 ];
 
 /** Tipe enum yang harus ada setelah baseline diterapkan. */
@@ -271,5 +273,69 @@ describe('Migrasi baseline database', () => {
       (match) => match[1],
     );
     expect(values).toEqual(MATERIAL_TYPE_VALUES);
+  });
+
+  it('tabel assignments menyimpan judul, petunjuk, dan tenggat tugas kelas (#45)', () => {
+    const assignments = sql.match(
+      /CREATE TABLE "assignments" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(assignments).toBeDefined();
+    // Tugas selalu milik satu kelas; judul dan petunjuk wajib diisi.
+    expect(assignments).toMatch(/"class_id" uuid NOT NULL/);
+    expect(assignments).toContain('"title" varchar(255) NOT NULL');
+    expect(assignments).toContain('"instructions" text NOT NULL');
+    // Tenggat boleh kosong (`null` = tugas tanpa tenggat) — keputusan modul
+    // assignments; bila diisi, bentuk ISO 8601 dijaga DTO + layanan.
+    expect(assignments).toMatch(/"due_at" timestamp with time zone,/);
+    expect(assignments).not.toMatch(
+      /"due_at" timestamp with time zone NOT NULL/,
+    );
+    expect(assignments).toContain('"created_at" timestamp with time zone');
+    expect(assignments).toContain('"updated_at" timestamp with time zone');
+    // "Tugas satu kelas, terurut tenggat" dilayani indeks gabungan ini.
+    expect(sql).toContain(
+      'CREATE INDEX "assignments_class_due_at" ON "assignments" ("class_id","due_at");',
+    );
+    // Menghapus kelas menghapus tugasnya; menghapus akun pencatat hanya
+    // mengosongkan kolomnya.
+    expect(sql).toContain(
+      'ALTER TABLE "assignments" ADD CONSTRAINT "assignments_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "assignments" ADD CONSTRAINT "assignments_created_by_users_id_fkey" FOREIGN KEY ("created_by") REFERENCES "users"("id") ON DELETE SET NULL;',
+    );
+  });
+
+  it('tabel assignment_submissions menyimpan jawaban teks dengan batasan satu pengumpulan per peserta per tugas (#45)', () => {
+    const submissions = sql.match(
+      /CREATE TABLE "assignment_submissions" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(submissions).toBeDefined();
+    // Pengumpulan selalu merujuk satu tugas dan satu peserta; jawaban wajib.
+    expect(submissions).toMatch(/"assignment_id" uuid NOT NULL/);
+    expect(submissions).toMatch(/"student_id" uuid NOT NULL/);
+    expect(submissions).toContain('"answer" text NOT NULL');
+    expect(submissions).toContain('"submitted_at" timestamp with time zone');
+    expect(submissions).toContain('"updated_at" timestamp with time zone');
+    // Satu peserta hanya boleh mengumpulkan satu tugas sekali — mengubah
+    // jawaban adalah UPDATE baris yang sama, bukan baris kedua.
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "assignment_submissions_assignment_student_unique" ON "assignment_submissions" ("assignment_id","student_id");',
+    );
+    // "Pengumpulan milik seorang peserta" mencari lewat student_id.
+    expect(sql).toContain(
+      'CREATE INDEX "assignment_submissions_student_id" ON "assignment_submissions" ("student_id");',
+    );
+    // Menghapus tugas atau akun peserta menghapus pengumpulannya.
+    expect(sql).toContain(
+      'ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_assignment_id_assignments_id_fkey" FOREIGN KEY ("assignment_id") REFERENCES "assignments"("id") ON DELETE CASCADE;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;',
+    );
+    // Penilaian tugas (tiket #46) belum ada di #45: kolom nilai/umpan balik
+    // sengaja belum dibuat — dan antrean esai tryout tidak dipakai ulang.
+    expect(submissions).not.toMatch(/"score"/);
+    expect(submissions).not.toMatch(/"feedback"/);
   });
 });
