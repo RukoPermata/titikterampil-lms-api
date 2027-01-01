@@ -1,17 +1,26 @@
 # Titik Terampil API (NestJS + Drizzle ORM + PostgreSQL)
 
-Backend REST API untuk fase UAS Titik Terampil menggunakan **NestJS 11 (TypeScript)**, **Drizzle ORM**, dan **PostgreSQL**.
+Backend REST API untuk Titik Terampil (platform Try Out & CBT Bimbel) menggunakan **NestJS 11 (TypeScript)**, **Drizzle ORM**, dan **PostgreSQL**.
+
+Repositori ini adalah repositori backend. Frontend (Next.js) berada di repositori terpisah: [RukoPermata/titikterampil-lms](https://github.com/RukoPermata/titikterampil-lms).
 
 ## Menjalankan Lokal
 
 ```sh
-cd api
 cp .env.example .env
 npm install
 npm run start:dev
 ```
 
 Server berjalan di `http://localhost:4000/api` (contoh healthcheck: `GET http://localhost:4000/api/health`).
+
+### Menjalankan dengan Docker Compose
+
+```sh
+docker compose up -d
+```
+
+Compose menyediakan `api`, `postgres`, dan `cache` (valkey).
 
 ## Perintah Penting
 
@@ -25,10 +34,22 @@ npm run db:push       # Sinkronisasi langsung skema ke DB lokal/dev kosong
 npm run db:studio     # Buka Drizzle Studio
 ```
 
+## Variabel Lingkungan
+
+Lihat `.env.example` untuk daftar lengkap:
+
+| Variabel | Keterangan |
+|---|---|
+| `DATABASE_URL` | Koneksi PostgreSQL |
+| `PORT` | Port HTTP server (default 4000) |
+| `FRONTEND_URL` | Origin frontend untuk CORS |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Pengiriman OTP 2FA via email |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | Google OAuth 2.0 |
+
 ## Struktur Modul & Pembagian Tim
 
 ```text
-api/src/
+src/
 ├── main.ts                  # Bootstrap NestJS (/api prefix, CORS, ValidationPipe)
 ├── app.module.ts            # Root module & registrasi seluruh modul domain
 ├── app.controller.ts        # GET /api/health
@@ -52,3 +73,13 @@ api/src/
 2. Ekspor berkas tersebut dari `src/database/schema/index.ts`.
 3. Inject database di service modul mana pun dengan `@Inject(DRIZZLE_DB) private readonly db: DrizzleDB`.
 4. Jalankan `npm run db:generate` lalu `npm run db:migrate`.
+
+## Standar Kode
+
+1. Setiap fungsi bernama wajib memiliki JSDoc bahasa Indonesia (`@param`, `@returns`).
+2. Setiap file diusahakan berada di bawah batas **500 baris kode**.
+3. Quality gate sebelum membuat Pull Request ke `dev`:
+
+```sh
+npm test && npm run lint && npm run build
+```
