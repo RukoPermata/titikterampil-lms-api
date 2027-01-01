@@ -14,6 +14,8 @@ import { GoogleOAuthService } from './modules/auth/google-oauth.service';
 import { ProfileService } from './modules/auth/profile.service';
 import { CbtController } from './modules/cbt/cbt.controller';
 import { CbtService } from './modules/cbt/cbt.service';
+import { ClassesController } from './modules/classes/classes.controller';
+import { ClassesService } from './modules/classes/classes.service';
 import { GradingController } from './modules/grading/grading.controller';
 import { GradingService } from './modules/grading/grading.service';
 import { PaymentsController } from './modules/payments/payments.controller';
@@ -87,7 +89,8 @@ async function createApp(
       | 'vouchers'
       | 'users'
       | 'cbt'
-      | 'transactions',
+      | 'transactions'
+      | 'classes',
       unknown
     >
   > = {},
@@ -105,6 +108,7 @@ async function createApp(
       UsersController,
       CbtController,
       GradingController,
+      ClassesController,
     ],
     providers: [
       { provide: DRIZZLE_DB, useValue: db },
@@ -119,6 +123,7 @@ async function createApp(
       },
       { provide: CbtService, useValue: services.cbt ?? {} },
       { provide: GradingService, useValue: {} },
+      { provide: ClassesService, useValue: services.classes ?? {} },
       // `AuthController` menyuntik ketiga layanan ini di konstruktornya; cukup
       // stub karena hanya `GET /api/auth/me` yang dipanggil di sini dan itu
       // membaca `req.user` tanpa menyentuh database.
@@ -479,6 +484,167 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       headers: headers(STUDENT),
     });
     expect(write.status).toBe(403);
+  });
+
+  it('kelas: baca boleh sesi mana pun, tulis hanya admin (#42)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const TEACHER_ID = '22222222-2222-4222-8222-222222222222';
+
+    // Penelepon anonim ditolak 401 sebelum menyentuh layanan.
+    await boot(ANONYMOUS);
+    for (const [method, path] of [
+      ['GET', '/api/classes'],
+      ['GET', '/api/classes/status'],
+      ['GET', `/api/classes/${CLASS_ID}`],
+      ['POST', '/api/classes'],
+      ['PATCH', `/api/classes/${CLASS_ID}`],
+      ['DELETE', `/api/classes/${CLASS_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+
+    // Peserta dan pengajar boleh membaca daftar serta detail kelas...
+    const findAll = jest.fn().mockResolvedValue([]);
+    const findOne = jest.fn().mockResolvedValue({ id: CLASS_ID });
+    const getModuleInfo = jest.fn().mockReturnValue({ module: 'classes' });
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who, { classes: { findAll, findOne, getModuleInfo } });
+      // `GET /classes/status` tidak tertangkap rute `:id` (uuid) — didaftarkan
+      // sebelum `:id` di controller.
+      const info = await fetch(`${baseUrl}/api/classes/status`, {
+        headers: headers(who),
+      });
+      expect([who.role, 'GET /classes/status', info.status]).toEqual([
+        who.role,
+        'GET /classes/status',
+        200,
+      ]);
+      const list = await fetch(`${baseUrl}/api/classes`, {
+        headers: headers(who),
+      });
+      expect([who.role, 'GET /classes', list.status]).toEqual([
+        who.role,
+        'GET /classes',
+        200,
+      ]);
+      const detail = await fetch(`${baseUrl}/api/classes/${CLASS_ID}`, {
+        headers: headers(who),
+      });
+      expect([who.role, 'GET /classes/:id', detail.status]).toEqual([
+        who.role,
+        'GET /classes/:id',
+        200,
+      ]);
+    }
+    expect(findAll).toHaveBeenCalled();
+
+    // ...tetapi tidak boleh menulis kelas.
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who);
+      for (const [method, path] of [
+        ['POST', '/api/classes'],
+        ['PATCH', `/api/classes/${CLASS_ID}`],
+        ['DELETE', `/api/classes/${CLASS_ID}`],
+      ] as Array<[string, string]>) {
+        const response = await fetch(`${baseUrl}${path}`, {
+          method,
+          headers: headers(who),
+        });
+        expect([who.role, method, path, response.status]).toEqual([
+          who.role,
+          method,
+          path,
+          403,
+        ]);
+      }
+    }
+
+    // Admin menugaskan pengajar lewat PATCH teacherId, membuat, dan menghapus.
+    const update = jest
+      .fn()
+      .mockResolvedValue({ id: CLASS_ID, teacherId: TEACHER_ID });
+    const create = jest.fn().mockResolvedValue({ id: CLASS_ID });
+    const remove = jest.fn().mockResolvedValue({
+      message: 'Kelas berhasil dihapus',
+      data: { id: CLASS_ID },
+    });
+    await app.close();
+    await boot(ADMIN, { classes: { update, create, remove } });
+
+    const assign = await fetch(`${baseUrl}/api/classes/${CLASS_ID}`, {
+      method: 'PATCH',
+      headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ teacherId: TEACHER_ID }),
+    });
+    expect(assign.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(CLASS_ID, { teacherId: TEACHER_ID });
+
+    const created = await fetch(`${baseUrl}/api/classes`, {
+      method: 'POST',
+      headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Matematika Persiapan Kelas 12',
+        level: 'SMA',
+        grade: 12,
+        teacherId: TEACHER_ID,
+      }),
+    });
+    expect(created.status).toBe(201);
+    // `grade` angka 12 dari klien dinormalkan DTO jadi teks '12' (ADR-0002).
+    expect(create).toHaveBeenCalledWith({
+      title: 'Matematika Persiapan Kelas 12',
+      level: 'SMA',
+      grade: '12',
+      teacherId: TEACHER_ID,
+    });
+
+    const deleted = await fetch(`${baseUrl}/api/classes/${CLASS_ID}`, {
+      method: 'DELETE',
+      headers: headers(ADMIN),
+    });
+    expect(deleted.status).toBe(200);
+    expect(remove).toHaveBeenCalledWith(CLASS_ID);
+  });
+
+  it('kelas: DTO menolak jenjang-kelas yang tidak cocok dan id pengajar yang bukan uuid (#42)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const create = jest.fn().mockResolvedValue({ id: CLASS_ID });
+    await boot(ADMIN, { classes: { create } });
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/classes`, {
+        method: 'POST',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Kelas SD berkelas 12 ditolak validasi DTO sebelum layanan dipanggil.
+    const salahPasangan = await post({
+      title: 'Kelas Aneh',
+      level: 'SD',
+      grade: '12',
+    });
+    expect(salahPasangan.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+
+    const salahId = await post({
+      title: 'Kelas Pengajar Aneh',
+      level: 'SMA',
+      grade: '12',
+      teacherId: 'bukan-uuid',
+    });
+    expect(salahId.status).toBe(400);
+    expect(create).not.toHaveBeenCalled();
+
+    // Filter daftar yang tidak dikenal juga ditolak DTO.
+    await app.close();
+    await boot(ADMIN, { classes: { findAll: jest.fn() } });
+    const filterSalah = await fetch(`${baseUrl}/api/classes?level=SMAK`, {
+      headers: headers(ADMIN),
+    });
+    expect(filterSalah.status).toBe(400);
   });
 
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {

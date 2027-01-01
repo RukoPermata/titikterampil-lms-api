@@ -67,6 +67,19 @@ twelve tables and six enum types, `transaction_status`'s exact values, and the
 claim on one paid package by one student. The "five enum types" and "eleven
 tables" wording above describes the state before #39.
 
+**Update (2027-01-02, #42).** The baseline was regenerated once more by the
+classes seam (#42): `src/database/schema/classes.schema.ts` adds the thirteenth
+table `classes` (`title`, `level`, `grade`, nullable `teacher_id` FK to
+`users` with `ON DELETE SET NULL`, timestamps, plus indexes on `level` and
+`teacher_id`). No enum was added: the table reuses the existing
+`education_level` and `grade` enum types from `student_profiles`, so a class
+grade and a student grade are the same value (ADR-0002) and there is no
+second vocabulary to translate. The baseline is now
+`drizzle/20270101201759_baseline/`; `src/database/migrations.spec.ts` pins the
+thirteen tables, the six enum types, and that `classes.level`/`classes.grade`
+are those enums (not `varchar`) with an optional `teacher_id`. The "twelve
+tables" wording above describes the state before #42.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

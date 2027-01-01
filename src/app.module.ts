@@ -6,6 +6,7 @@ import { SessionAuthMiddleware } from './common/auth';
 import { DatabaseModule } from './database/database.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CbtModule } from './modules/cbt/cbt.module';
+import { ClassesModule } from './modules/classes/classes.module';
 import { GradingModule } from './modules/grading/grading.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { QuestionsModule } from './modules/questions/questions.module';
@@ -25,6 +26,7 @@ import { UsersModule } from './modules/users/users.module';
     CbtModule,
     PaymentsModule,
     GradingModule,
+    ClassesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

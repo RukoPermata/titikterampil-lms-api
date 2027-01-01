@@ -8,3 +8,4 @@ export * from './vouchers.schema';
 export * from './essay-submissions.schema';
 export * from './transactions.schema';
 export * from './questions.schema';
+export * from './classes.schema';

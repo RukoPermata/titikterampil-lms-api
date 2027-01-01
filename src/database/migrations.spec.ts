@@ -42,6 +42,7 @@ const APPLICATION_TABLES = [
   'transactions',
   'questions',
   'question_subtests',
+  'classes',
 ];
 
 /** Tipe enum yang harus ada setelah baseline diterapkan. */
@@ -171,5 +172,24 @@ describe('Migrasi baseline database', () => {
     expect(transactions).toMatch(/"student_id" uuid NOT NULL/);
     expect(transactions).toMatch(/"tryout_id" integer NOT NULL/);
     expect(transactions).toMatch(/"amount" integer NOT NULL/);
+  });
+
+  it('tabel classes memakai enum jenjang/kelas yang sama dan pengajar opsional (#42)', () => {
+    const classes = sql.match(/CREATE TABLE "classes" \(([\s\S]*?)\n\);/)?.[1];
+    expect(classes).toBeDefined();
+    // Kelas tidak punya enum sendiri: jenjang dan tingkatnya memakai enum yang
+    // sama dengan profil peserta, jadi "12" pada kelas = "12" pada siswa (ADR-0002).
+    expect(classes).toContain('"level" "education_level" NOT NULL');
+    expect(classes).toContain('"grade" "grade" NOT NULL');
+    expect(classes).not.toMatch(/"grade" varchar/);
+    expect(classes).not.toMatch(/"level" varchar/);
+    expect(classes).toContain('"title" varchar(255) NOT NULL');
+    // Pengajar boleh kosong; akun pengajar yang dihapus mengosongkan kolomnya,
+    // bukan menghapus kelas (kelas tanpa pengajar tetap sah).
+    expect(classes).toMatch(/"teacher_id" uuid,/);
+    expect(classes).not.toMatch(/"teacher_id" uuid NOT NULL/);
+    expect(sql).toContain(
+      'ALTER TABLE "classes" ADD CONSTRAINT "classes_teacher_id_users_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "users"("id") ON DELETE SET NULL;',
+    );
   });
 });
