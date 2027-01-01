@@ -41,6 +41,18 @@ function mockWhereLimit(hasil: unknown[]) {
   };
 }
 
+/** Mengumpulkan teks dari chunk query Drizzle (Statement/Column/string) tanpa circular JSON. */
+function chunkText(node: unknown, seen = new Set<unknown>()): string {
+  if (node === null || node === undefined) return '';
+  if (typeof node === 'string') return node;
+  if (typeof node !== 'object' || seen.has(node)) return '';
+  seen.add(node);
+  const record = node as Record<string, unknown>;
+  return Object.values(record)
+    .map((value) => chunkText(value, seen))
+    .join(' ');
+}
+
 describe('GradingService', () => {
   it('mengembalikan daftar pengumpulan esai beserta jumlahnya', async () => {
     const rows = [
@@ -64,6 +76,61 @@ describe('GradingService', () => {
     expect(result.status).toBe('success');
     expect(result.count).toBe(1);
     expect(result.data).toEqual(rows);
+  });
+
+  it('antrean pengajar memfilter status "Perlu Dinilai" sehingga baris esai hasil submit muncul (#37)', async () => {
+    // Baris dengan bentuk yang sama seperti yang di-INSERT `CbtService` saat
+    // submit: nomor soal esai, id percobaan, bobot sebagai nilai maksimal.
+    const barisDariSubmit = {
+      id: 'sub-uuid-1',
+      studentId: 'stu-uuid-1',
+      studentName: 'Budi Santoso',
+      tryoutId: 1,
+      questionId: '4',
+      attemptId: 'attempt-uuid-1',
+      packageName: 'Tryout Matematika SMA',
+      essayPrompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+      essayAnswer: 'Nol habis dibagi dua.',
+      maxScore: 4,
+      score: null,
+      feedback: null,
+      status: 'Perlu Dinilai',
+      gradedBy: null,
+      submittedAt: new Date('2027-01-01T00:00:00Z'),
+      gradedAt: null,
+    };
+    const where = jest.fn().mockReturnValue({
+      orderBy: jest.fn().mockResolvedValue([barisDariSubmit]),
+    });
+    const db = {
+      select: jest.fn().mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          innerJoin: jest.fn().mockReturnValue({ where }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new GradingService(db);
+    const result = await service.findAllSubmissions({
+      status: 'Perlu Dinilai',
+    });
+
+    // Filter status benar-benar diteruskan ke query: dengan status
+    // 'Perlu Dinilai' antrean hanya berisi esai yang belum dinilai.
+    expect(where).toHaveBeenCalledTimes(1);
+    const filter = where.mock.calls[0][0] as { queryChunks?: unknown[] };
+    expect(chunkText(filter)).toContain('Perlu Dinilai');
+
+    expect(result.count).toBe(1);
+    expect(result.data[0]).toMatchObject({
+      studentName: 'Budi Santoso',
+      questionId: '4',
+      attemptId: 'attempt-uuid-1',
+      packageName: 'Tryout Matematika SMA',
+      essayAnswer: 'Nol habis dibagi dua.',
+      maxScore: 4,
+      status: 'Perlu Dinilai',
+    });
   });
 
   it('melempar NotFoundException jika ID pengumpulan esai tidak ditemukan', async () => {

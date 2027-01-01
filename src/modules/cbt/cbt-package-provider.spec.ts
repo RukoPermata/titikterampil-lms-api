@@ -15,6 +15,7 @@ import {
   CbtPackageProvider,
 } from './cbt-package.provider';
 import { CBT_PACKAGE_ACCESS, CbtService, type Student } from './cbt.service';
+import { GradingService } from '../grading/grading.service';
 
 /**
  * Mock transaksi Drizzle minimum untuk penyedia paket ujian: `select` menjawab
@@ -408,14 +409,25 @@ describe('CbtService.start dengan penyedia paket terdaftar', () => {
  * Baris percobaan yang tetap hidup selama satu pengujian: `select` pada
  * `withAttempt` mengembalikannya, `UPDATE ... RETURNING` memperbaruinya.
  * `mockDb` dari `start` tidak dipakai lagi setelah snapshot terbentuk.
+ * `esai` menampung nilai yang di-INSERT ke tabel antrean penilaian, dan
+ * `tersimpanEsai` adalah "tabel"-nya sendiri supaya baris yang sama tidak
+ * bisa tercatat dua kali.
  */
-function barisPercobaan(awal: Record<string, unknown>) {
+function barisPercobaan(awal: Record<string, unknown>, esai: unknown[] = []) {
   let baris: Record<string, unknown> = { ...awal };
   const update = jest.fn();
+  const insertEsai = jest.fn();
+  const tersimpanEsai: Record<string, unknown>[] = [];
   const tx = {
     select: () => ({
       from: () => ({
-        where: () => ({ for: jest.fn().mockResolvedValue([baris]) }),
+        where: () => ({
+          // `withAttempt` mengunci satu baris; `settleDue` membaca banyak baris.
+          for: jest.fn().mockResolvedValue([baris]),
+          orderBy: jest.fn().mockReturnValue({
+            for: jest.fn().mockResolvedValue([baris]),
+          }),
+        }),
       }),
     }),
     update: () => ({
@@ -430,13 +442,24 @@ function barisPercobaan(awal: Record<string, unknown>) {
         };
       },
     }),
+    insert: () => ({
+      values: (nilai: Record<string, unknown> | Record<string, unknown>[]) => {
+        // Hanya baris esai yang di-INSERT lewat `withAttempt`; percobaan baru
+        // ditulis di `start` yang memakai `mockDb` di atas.
+        const daftar = Array.isArray(nilai) ? nilai : [nilai];
+        esai.push(...daftar);
+        tersimpanEsai.push(...daftar);
+        insertEsai(nilai);
+        return { returning: jest.fn().mockResolvedValue([]) };
+      },
+    }),
   };
   const db = {
     transaction: jest.fn(async (action: (tx: unknown) => Promise<unknown>) =>
       action(tx),
     ),
   } as unknown as DrizzleDB;
-  return { db, update };
+  return { db, update, insertEsai, tersimpanEsai };
 }
 
 describe('CbtService — paket hasil rakitan admin dikerjakan sampai dinilai', () => {
@@ -466,17 +489,21 @@ describe('CbtService — paket hasil rakitan admin dikerjakan sampai dinilai', (
 
     // Mulai dari snapshot yang benar-benar ditulis `start` ke baris percobaan.
     const tersimpan = insertRow.mock.calls[0][0] as Record<string, unknown>;
-    const { db, update } = barisPercobaan({
-      id: attempt.id,
-      revision: 0,
-      section: 0,
-      answers: {},
-      essayScores: {},
-      submittedAt: null,
-      finalScore: null,
-      deadline: new Date(Date.now() + 3600000),
-      ...tersimpan,
-    });
+    const esai: Record<string, unknown>[] = [];
+    const { db, update } = barisPercobaan(
+      {
+        id: attempt.id,
+        revision: 0,
+        section: 0,
+        answers: {},
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: new Date(Date.now() + 3600000),
+        ...tersimpan,
+      },
+      esai,
+    );
     const service = new CbtService(db);
     let revisi = 0;
 
@@ -532,6 +559,27 @@ describe('CbtService — paket hasil rakitan admin dikerjakan sampai dinilai', (
     expect(update).toHaveBeenLastCalledWith(
       expect.objectContaining({ finalScore: 88, essayScores: { 4: 3 } }),
     );
+
+    // Pengumpulan mengisi antrean penilaian pengajar (#37) satu kali, dengan
+    // nomor soal esai 1-based dan bobotnya sebagai nilai maksimal.
+    expect(esai).toEqual([
+      {
+        studentId: tersimpan.studentId,
+        tryoutId: 1,
+        questionId: '4',
+        attemptId: attempt.id,
+        packageName: 'Tryout Matematika SMA',
+        essayPrompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+        essayAnswer: 'Nol habis dibagi dua.',
+        maxScore: 4,
+        status: 'Perlu Dinilai',
+        submittedAt: expect.any(Date),
+      },
+    ]);
+    // Mengulang pengumpulan (revisi sudah usang karena percobaan selesai)
+    // tidak menambah baris kedua; `submit` langsung mengembalikan baris.
+    await service.submit(SISWA as Student, attempt.id, revisi);
+    expect(esai).toHaveLength(1);
   });
 
   it('menolak jawaban yang tidak sesuai tipe soal paket', async () => {
@@ -580,6 +628,267 @@ describe('CbtService — paket hasil rakitan admin dikerjakan sampai dinilai', (
     ).rejects.toThrow('Jawaban tidak sesuai tipe soal.');
     // Jawaban tidak sah tidak pernah ditulis ke baris percobaan.
     expect(update).not.toHaveBeenCalled();
+  });
+});
+
+/** Snapshot dua soal untuk kasus antrean penilaian: pilihan ganda lalu esai. */
+const SNAPSHOT_ESAI = {
+  title: 'Tryout Matematika SMA',
+  durationMinutes: 90,
+  timer: 'package',
+  autoAdvance: false,
+  sections: [
+    {
+      title: 'Penalaran Umum',
+      durationMinutes: 30,
+      questions: [
+        {
+          type: 'multiple_choice',
+          prompt: 'Hasil 2 + 2 adalah…',
+          options: ['3', '4'],
+          correctIndex: 1,
+          weight: 1,
+        },
+        {
+          type: 'essay',
+          prompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+          weight: 4,
+        },
+      ],
+    },
+  ],
+};
+
+describe('CbtService — jawaban esai masuk antrean penilaian pengajar', () => {
+  const ID = '22222222-2222-4222-8222-222222222222';
+
+  it('submit menulis baris essay_submissions dalam transaksi yang sama dengan pengumpulan', async () => {
+    const esai: Record<string, unknown>[] = [];
+    const { db, update, insertEsai } = barisPercobaan(
+      {
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 0,
+        section: 0,
+        answers: { 1: 1, 2: '  Nol habis dibagi dua.  ' },
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: new Date(Date.now() + 3600000),
+        exam: SNAPSHOT_ESAI,
+      },
+      esai,
+    );
+    const service = new CbtService(db);
+
+    const selesai = (await service.submit(
+      SISWA as Student,
+      ID,
+      0,
+    )) as unknown as { status: string };
+    expect(selesai.status).toBe('pending_grading');
+
+    expect(esai).toEqual([
+      {
+        studentId: SISWA.id,
+        tryoutId: 1,
+        questionId: '2',
+        attemptId: ID,
+        packageName: 'Tryout Matematika SMA',
+        essayPrompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+        essayAnswer: 'Nol habis dibagi dua.',
+        maxScore: 4,
+        status: 'Perlu Dinilai',
+        submittedAt: expect.any(Date),
+      },
+    ]);
+    // Waktu pengumpulan yang sama dipakai baris esai dan baris percobaan.
+    expect(esai[0].submittedAt).toBe(
+      (update.mock.calls[0][0] as { submittedAt: Date }).submittedAt,
+    );
+
+    // Satu transaksi: `db.transaction` hanya milik satu submit, dan insert
+    // esai dipanggil sekali di dalamnya (mock `tx` hanya ada di callback itu).
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(insertEsai).toHaveBeenCalledTimes(1);
+    expect(insertEsai).toHaveBeenCalledWith(esai);
+  });
+
+  it('percobaan yang selesai otomatis karena batas waktu juga mengisi antrean', async () => {
+    const batas = new Date(Date.now() - 60000);
+    const esai: Record<string, unknown>[] = [];
+    const { db, insertEsai } = barisPercobaan(
+      {
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 3,
+        section: 0,
+        answers: { 1: 1, 2: 'Nol habis dibagi dua.' },
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: batas,
+        exam: SNAPSHOT_ESAI,
+      },
+      esai,
+    );
+    const service = new CbtService(db);
+
+    // Riwayat dibuka setelah batas waktu lewat: `settle` mengumpulkan
+    // percobaan tanpa tombol kumpulkan ditekan, jadi antrean tetap terisi.
+    await service.history(SISWA as Student);
+
+    expect(insertEsai).toHaveBeenCalledTimes(1);
+    expect(esai).toEqual([
+      {
+        studentId: SISWA.id,
+        tryoutId: 1,
+        questionId: '2',
+        attemptId: ID,
+        packageName: 'Tryout Matematika SMA',
+        essayPrompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+        essayAnswer: 'Nol habis dibagi dua.',
+        maxScore: 4,
+        status: 'Perlu Dinilai',
+        // Waktu pengumpulan memakai batas waktu semula, bukan waktu settle.
+        submittedAt: batas,
+      },
+    ]);
+  });
+
+  it('percobaan yang sudah selesai tidak menulis baris antrean lagi saat submit diulang', async () => {
+    const esai: Record<string, unknown>[] = [];
+    const { db, insertEsai } = barisPercobaan(
+      {
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 1,
+        section: 0,
+        answers: { 2: 'Nol habis dibagi dua.' },
+        essayScores: {},
+        submittedAt: new Date(Date.now() - 1000),
+        finalScore: null,
+        deadline: null,
+        exam: SNAPSHOT_ESAI,
+      },
+      esai,
+    );
+    const service = new CbtService(db);
+
+    // Percobaan yang sudah dikumpulkan (mis. oleh `settle`) atau yang batas
+    // waktunya baru lewat saat submit ditekan: `submit` berhenti lebih awal.
+    await service.submit(SISWA as Student, ID, 0);
+    expect(insertEsai).not.toHaveBeenCalled();
+
+    const lewat = barisPercobaan(
+      {
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 1,
+        section: 0,
+        answers: { 2: 'Nol habis dibagi dua.' },
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: new Date(Date.now() - 1000),
+        exam: SNAPSHOT_ESAI,
+      },
+      esai,
+    );
+    await new CbtService(lewat.db).submit(SISWA as Student, ID, 1);
+    // `settle` mengumpulkan dengan membuat baris, lalu `submit` melihat
+    // `submittedAt` sudah terisi dan tidak menambah baris kedua.
+    expect(lewat.insertEsai).toHaveBeenCalledTimes(1);
+    expect(lewat.tersimpanEsai).toHaveLength(1);
+  });
+
+  it('percobaan tanpa jawaban esai tidak menulis baris antrean', async () => {
+    // Tanpa jawaban esai, atau esai yang tersimpan hanya spasi.
+    for (const answers of [{ 1: 1 }, { 1: 1, 2: '   ' }]) {
+      const { db, insertEsai } = barisPercobaan({
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 0,
+        section: 0,
+        answers,
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: new Date(Date.now() + 3600000),
+        exam: SNAPSHOT_ESAI,
+      });
+      const service = new CbtService(db);
+
+      await service.submit(SISWA as Student, ID, 0);
+
+      expect(insertEsai).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('CbtService → GradingService — esai hasil submit tampil di antrean pengajar', () => {
+  it('baris essay_submissions yang ditulis submit dibaca findAllSubmissions sebagai antrean "Perlu Dinilai"', async () => {
+    const esai: Record<string, unknown>[] = [];
+    const ID = '22222222-2222-4222-8222-222222222222';
+    const { db } = barisPercobaan(
+      {
+        id: ID,
+        studentId: SISWA.id,
+        tryoutId: 1,
+        level: SISWA.level,
+        revision: 0,
+        section: 0,
+        answers: { 1: 1, 2: 'Nol habis dibagi dua.' },
+        essayScores: {},
+        submittedAt: null,
+        finalScore: null,
+        deadline: new Date(Date.now() + 3600000),
+        exam: SNAPSHOT_ESAI,
+      },
+      esai,
+    );
+    const cbt = new CbtService(db);
+    await cbt.submit(SISWA as Student, ID, 0);
+    expect(esai).toHaveLength(1);
+
+    // Baris yang sama (ditambah `studentName` dari join users) dibaca layanan
+    // penilaian lewat query antrean.
+    const antrean = [
+      { ...esai[0], id: 'sub-uuid-1', studentName: 'Budi Santoso' },
+    ];
+    const where = jest
+      .fn()
+      .mockReturnValue({ orderBy: jest.fn().mockResolvedValue(antrean) });
+    const gradingDb = {
+      select: () => ({
+        from: () => ({
+          innerJoin: () => ({ where }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+    const grading = new GradingService(gradingDb);
+    const hasil = await grading.findAllSubmissions({ status: 'Perlu Dinilai' });
+
+    expect(hasil.count).toBe(1);
+    expect(hasil.data[0]).toMatchObject({
+      studentName: 'Budi Santoso',
+      questionId: '2',
+      attemptId: ID,
+      packageName: 'Tryout Matematika SMA',
+      essayAnswer: 'Nol habis dibagi dua.',
+      maxScore: 4,
+      status: 'Perlu Dinilai',
+    });
   });
 });
 

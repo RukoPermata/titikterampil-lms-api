@@ -26,6 +26,10 @@ import {
   type Attempt,
 } from '../../database/schema/cbt-attempts.schema';
 import {
+  essaySubmissionsTable,
+  type NewEssaySubmission,
+} from '../../database/schema/essay-submissions.schema';
+import {
   type Exam,
   normalizeAnswer,
   questions,
@@ -49,6 +53,40 @@ export type LoadAuthorizedExam = (
 
 const afterMinutes = (at: Date, minutes: number) =>
   new Date(at.getTime() + minutes * 60000);
+
+/**
+ * Baris antrean penilaian pengajar untuk jawaban esai yang benar-benar diisi
+ * saat percobaan dikumpulkan (#37). Esai kosong tidak punya bahan untuk
+ * dinilai, jadi tidak menghasilkan baris.
+ *
+ * `questionId` berisi nomor soal 1-based pada snapshot (bukan id bank soal),
+ * karena `GradingService` memakainya sebagai nomor soal saat memanggil
+ * `recordEssayScore`; `maxScore` mengikuti bobot soal supaya nilai pengajar
+ * masuk rentang yang sah. `submittedAt` memakai waktu pengumpulan percobaan.
+ */
+function essayRows(row: Attempt, at: Date): NewEssaySubmission[] {
+  return questions(row.exam).flatMap(({ q }, i) => {
+    if (q.type !== 'essay') return [];
+    const answer = row.answers[i + 1];
+    if (typeof answer !== 'string' || !answer.trim()) return [];
+    return [
+      {
+        studentId: row.studentId,
+        tryoutId: row.tryoutId,
+        questionId: String(i + 1),
+        attemptId: row.id,
+        // `package_name` varchar(255): judul paket juga dibatasi 255 di tabel
+        // tryouts, potong di sini supaya insert tidak gagal karena batas kolom.
+        packageName: row.exam.title.slice(0, 255),
+        essayPrompt: q.prompt,
+        essayAnswer: answer.trim(),
+        maxScore: q.weight,
+        status: 'Perlu Dinilai' as const,
+        submittedAt: at,
+      },
+    ];
+  });
+}
 
 function finish(row: Attempt, at: Date) {
   const { score, pending } = result(row.exam, row.answers, row.essayScores);
@@ -133,6 +171,33 @@ export class CbtService {
     return updated;
   }
 
+  /**
+   * Menulis jawaban esai ke antrean penilaian pengajar dalam transaksi yang
+   * sama dengan pengumpulan percobaan. Satu percobaan hanya dikumpulkan sekali
+   * (`submit` dan `settle` sama-sama mengisi `submittedAt`), jadi baris ini
+   * juga ditulis sekali.
+   */
+  private async writeEssays(tx: Tx, row: Attempt, at: Date) {
+    const rows = essayRows(row, at);
+    if (rows.length) await tx.insert(essaySubmissionsTable).values(rows);
+  }
+
+  /**
+   * Menyelesaikan percobaan yang sudah dikumpulkan sekaligus jawaban esainya.
+   * Nilai percobaan diperbarui lebih dulu: bila INSERT esai gagal, transaksi
+   * batal dan tidak ada percobaan selesai tanpa baris antrean.
+   */
+  private async collect(
+    tx: Tx,
+    row: Attempt,
+    change: Partial<Attempt>,
+    at: Date,
+  ) {
+    const updated = await this.update(tx, row, change);
+    await this.writeEssays(tx, updated, at);
+    return updated;
+  }
+
   /** Dipanggil dengan row lock. Buka ulang tidak pernah menggeser batas waktu. */
   private async settle(tx: Tx, row: Attempt, now: Date) {
     let { deadline, section } = row;
@@ -142,7 +207,15 @@ export class CbtService {
         row.exam.timer === 'package' ||
         section + 1 === row.exam.sections.length
       ) {
-        return this.update(tx, row, { section, ...finish(row, deadline) });
+        // Batas waktu habis: percobaan dikumpulkan otomatis dengan waktu akhir
+        // semula, jadi jawaban esainya juga masuk antrean penilaian (sama
+        // seperti tombol kumpulkan).
+        return this.collect(
+          tx,
+          row,
+          { section, ...finish(row, deadline) },
+          deadline,
+        );
       }
       if (!row.exam.autoAdvance)
         return this.update(tx, row, { section, deadline: null });
@@ -273,9 +346,11 @@ export class CbtService {
 
   submit(student: Student, id: string, revision: number) {
     return this.withAttempt(student, id, async (tx, row, now) => {
+      // Percobaan yang sudah dikumpulkan (termasuk oleh `settle` saat batas
+      // waktu habis) tidak menulis ulang baris antrean penilaian.
       if (row.submittedAt) return row;
       this.checkRevision(row, revision);
-      return this.update(tx, row, finish(row, now));
+      return this.collect(tx, row, finish(row, now), now);
     });
   }
 
