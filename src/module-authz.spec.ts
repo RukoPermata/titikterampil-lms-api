@@ -74,7 +74,7 @@ function fakeDb(rowsByHash: Map<string, Record<string, unknown>>) {
 async function createApp(
   sessionByTokenHash: Map<string, Record<string, unknown>>,
   services: Partial<
-    Record<'tryouts' | 'questions' | 'vouchers' | 'users', unknown>
+    Record<'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt', unknown>
   > = {},
 ) {
   const db = fakeDb(sessionByTokenHash);
@@ -99,7 +99,7 @@ async function createApp(
         provide: UsersService,
         useValue: services.users ?? { getModuleInfo: () => ({}) },
       },
-      { provide: CbtService, useValue: {} },
+      { provide: CbtService, useValue: services.cbt ?? {} },
       { provide: GradingService, useValue: {} },
       AuthGuard,
       RolesGuard,
@@ -162,7 +162,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
   async function boot(
     who: { hash: string; role?: string },
     services: Partial<
-      Record<'tryouts' | 'questions' | 'vouchers' | 'users', unknown>
+      Record<'tryouts' | 'questions' | 'vouchers' | 'users' | 'cbt', unknown>
     > = {},
   ) {
     const created = await createApp(sessionFor(who), services);
@@ -287,6 +287,14 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       body: JSON.stringify({ type: 'bukan_tipe' }),
     });
     expect(invalid.status).toBe(400);
+  });
+
+  it('status modul cbt juga menolak penelepon anonim', async () => {
+    await boot(ANONYMOUS, {
+      cbt: { getModuleInfo: jest.fn().mockResolvedValue({ module: 'cbt' }) },
+    });
+    const response = await fetch(`${baseUrl}/api/cbt/status`);
+    expect(response.status).toBe(401);
   });
 
   it('peserta yang masuk boleh membaca paket dan soal, tetapi tidak boleh menghapus', async () => {

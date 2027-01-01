@@ -13,7 +13,9 @@ import {
   Post,
   Put,
   UnauthorizedException,
+  UseGuards,
 } from '@nestjs/common';
+import { AuthGuard } from '../../common/auth';
 import { Allow, IsInt, isUUID, Min } from 'class-validator';
 import { CbtService, type Student } from './cbt.service';
 
@@ -47,6 +49,7 @@ function packageId(id: number) {
 }
 
 @Controller('cbt')
+@UseGuards(AuthGuard)
 export class CbtController {
   constructor(private readonly cbtService: CbtService) {}
 
