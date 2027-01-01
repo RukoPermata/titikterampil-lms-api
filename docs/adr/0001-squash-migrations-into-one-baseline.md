@@ -34,6 +34,12 @@ It creates all eleven tables and all four enum types (`user_role`,
 `auth_provider`, `education_level`, `grading_status`) in one
 `drizzle/<timestamp>_baseline/migration.sql`.
 
+The ticket's acceptance criterion says "nine tables"; the schema has grown
+since it was written. `questions` and `question_subtests` were added after the
+ticket text was fixed, so the baseline creates the eleven tables the current
+schema actually defines — "generated from the current schema" is the intent,
+and creating fewer would leave two tables unmigrated.
+
 Reconciling additively (keeping the three migrations and adding `ALTER`s to
 correct `users`) was rejected: nothing in this repo can consume the legacy
 `users` shape, and an additive path would carry the divergence — and the
@@ -47,8 +53,15 @@ correct `users`) was rejected: nothing in this repo can consume the legacy
 - Any branch built against the old three-column `users` table breaks. There is
   no production data to preserve, so no data migration is written.
 - `src/database/migrations.spec.ts` pins the baseline: one migration folder,
-  all eleven tables, all four enums, and no legacy `users` columns. It fails
-  if someone re-adds a hand-written migration or resurrects the old shape.
+  all eleven tables, all four enums, a `uuid` `users.id` with a unique `email`,
+  and no legacy `users` columns. It fails if someone re-adds a hand-written
+  migration or resurrects the old shape.
 - The snapshot file (`drizzle/<timestamp>_baseline/snapshot.json`) is a
   generated artefact and is marked `linguist-generated` in `.gitattributes` so
   it collapses in code review.
+
+## Related
+
+The parent spec calls for four ADRs in this stage. This is the migration-squash
+one; grade normalisation (#34), the question vocabulary (#36) and the
+enrollment model (#43) are separate tickets and get their own ADRs.

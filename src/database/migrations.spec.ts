@@ -2,34 +2,34 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Folder migrasi relatif terhadap root repo, tempat `drizzle-kit` menulis output. */
-const FOLDER_MIGRASI = join(__dirname, '..', '..', 'drizzle');
+const MIGRATIONS_DIR = join(__dirname, '..', '..', 'drizzle');
 
 /**
- * Membaca seluruh berkas migrasi SQL di folder `drizzle/` seperti yang dibaca
- * oleh `drizzle-orm` migrator saat `npm run db:migrate` dijalankan.
- * @returns {string[]} Daftar nama folder migrasi, terurut.
+ * Membaca nama seluruh folder migrasi di `drizzle/`, terurut, seperti yang
+ * ditemukan oleh `drizzle-orm` migrator saat `npm run db:migrate` dijalankan.
+ * @returns Daftar nama folder migrasi, terurut menaik.
  */
-function bacaFolderMigrasi(): string[] {
-  return readdirSync(FOLDER_MIGRASI, { withFileTypes: true })
-    .filter((entri) => entri.isDirectory())
-    .map((entri) => entri.name)
+function readMigrationFolders(): string[] {
+  return readdirSync(MIGRATIONS_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
     .sort();
 }
 
 /**
- * Menggabungkan semua SQL migrasi in-order menjadi satu skrip.
- * @returns {string} Seluruh pernyataan SQL dari semua migrasi.
+ * Menggabungkan seluruh SQL migrasi, berurutan, menjadi satu skrip.
+ * @returns Seluruh pernyataan SQL dari semua migrasi yang ada.
  */
-function bacaSemuaSql(): string {
-  return bacaFolderMigrasi()
-    .map((nama) =>
-      readFileSync(join(FOLDER_MIGRASI, nama, 'migration.sql'), 'utf8'),
+function readAllMigrationSql(): string {
+  return readMigrationFolders()
+    .map((name) =>
+      readFileSync(join(MIGRATIONS_DIR, name, 'migration.sql'), 'utf8'),
     )
     .join('\n');
 }
 
 /** Tabel yang harus ada setelah baseline diterapkan, tanpa tabel meta drizzle. */
-const TABEL_APLIKASI = [
+const APPLICATION_TABLES = [
   'users',
   'student_profiles',
   'auth_otp_challenges',
@@ -44,47 +44,66 @@ const TABEL_APLIKASI = [
 ];
 
 /** Tipe enum yang harus ada setelah baseline diterapkan. */
-const TIPE_ENUM = [
+const ENUM_TYPES = [
   'user_role',
   'auth_provider',
   'education_level',
   'grading_status',
 ];
 
+/** Mengambil seluruh nama tabel yang dibuat oleh skrip SQL migrasi. */
+function createdTables(sql: string): Set<string> {
+  return new Set(
+    [...sql.matchAll(/CREATE TABLE "([^"]+)"/g)].map((match) => match[1]),
+  );
+}
+
+/** Mengambil seluruh nama tipe enum yang dibuat oleh skrip SQL migrasi. */
+function createdEnums(sql: string): Set<string> {
+  return new Set(
+    [...sql.matchAll(/CREATE TYPE "([^"]+)"/g)].map((match) => match[1]),
+  );
+}
+
 describe('Migrasi baseline database', () => {
+  const sql = readAllMigrationSql();
+
   it('hanya ada satu folder migrasi', () => {
-    expect(bacaFolderMigrasi()).toHaveLength(1);
+    expect(readMigrationFolders()).toHaveLength(1);
   });
 
   it('satu migrasi baseline membuat seluruh tabel aplikasi', () => {
-    const sql = bacaSemuaSql();
+    const tables = createdTables(sql);
 
-    for (const table of TABEL_APLIKASI) {
-      expect(sql).toContain(`CREATE TABLE "${table}"`);
+    for (const table of APPLICATION_TABLES) {
+      expect(tables.has(table)).toBe(true);
     }
   });
 
   it('satu migrasi baseline membuat seluruh tipe enum', () => {
-    const sql = bacaSemuaSql();
+    const enums = createdEnums(sql);
 
-    for (const type of TIPE_ENUM) {
-      expect(sql).toContain(`CREATE TYPE "${type}"`);
+    for (const type of ENUM_TYPES) {
+      expect(enums.has(type)).toBe(true);
     }
   });
 
   it('definisi tabel users lama sudah tidak ada', () => {
-    const sql = bacaSemuaSql();
-
     expect(sql).not.toContain('whatsapp_id');
-    expect(sql).toContain(
-      '"email" varchar(255) NOT NULL UNIQUE',
+  });
+
+  it('tabel users memakai id uuid dan email unik, bukan serial', () => {
+    const usersTable = sql.match(/CREATE TABLE "users" \(([\s\S]*?)\n\);/)?.[1];
+    expect(usersTable).toBeDefined();
+    expect(usersTable).toContain(
+      '"id" uuid PRIMARY KEY DEFAULT gen_random_uuid()',
     );
+    expect(usersTable).toContain('"email" varchar(255) NOT NULL UNIQUE');
+    expect(usersTable).not.toContain('serial');
   });
 
   it('tidak ada migrasi tersisa yang merujuk skema lama', () => {
-    const sql = bacaSemuaSql();
-
-    expect(sql).not.toContain('ALTER TABLE "users"');
+    expect(sql).not.toMatch(/ALTER TABLE "?users"?/i);
     expect(sql).not.toContain('DROP TABLE');
   });
 });
