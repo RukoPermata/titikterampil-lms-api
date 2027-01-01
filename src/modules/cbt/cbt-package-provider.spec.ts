@@ -105,12 +105,23 @@ const SOAL = [
     weight: 1,
     explanation: null,
   },
+  {
+    subtestId: 11,
+    id: 103,
+    type: 'essay',
+    prompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+    options: null,
+    correctIndex: null,
+    correctIndices: null,
+    weight: 4,
+    explanation: null,
+  },
 ];
 
 const SISWA = { id: '11111111-1111-4111-8111-111111111111', level: 'SMA' };
 
 describe('CbtPackageProvider — sumber paket ujian', () => {
-  it('menyusun paket terbit untuk jenjang-kelas siswa dalam kosakata mesin ujian', async () => {
+  it('menyusun paket terbit untuk jenjang-kelas siswa dalam kosakata bank soal', async () => {
     const { tx } = mockTx([[TRYOUT], [{ grade: '12' }], SUBTES, SOAL]);
     const provider = new CbtPackageProvider();
 
@@ -126,13 +137,13 @@ describe('CbtPackageProvider — sumber paket ujian', () => {
     ]);
     expect(hasil.exam.sections.map((s) => s.durationMinutes)).toEqual([30, 45]);
 
-    // Pilihan ganda kompleks bank jadi `multiple_choice` mesin, `true_false`
-    // tanpa opsi kembali ke opsi bawaan bank.
+    // Kosakata bank dan mesin ujian sama sejak #36: tidak ada pemetaan tipe,
+    // hanya `true_false` tanpa opsi yang kembali ke opsi bawaan bank.
     expect(hasil.exam.sections[0].questions[0]).toEqual({
       prompt: 'Pilih bilangan prima.',
       weight: 2,
       explanation: '2 dan 3 prima.',
-      type: 'multiple_choice',
+      type: 'multiple_select',
       options: ['2', '4', '3'],
       correctIndices: [0, 2],
     });
@@ -146,9 +157,15 @@ describe('CbtPackageProvider — sumber paket ujian', () => {
     expect(hasil.exam.sections[1].questions[0]).toEqual({
       prompt: 'Hasil 2 + 2 adalah…',
       weight: 1,
-      type: 'single_choice',
+      type: 'multiple_choice',
       options: ['3', '4'],
       correctIndex: 1,
+    });
+    // Esai tidak membawa kunci apa pun ke snapshot.
+    expect(hasil.exam.sections[1].questions[1]).toEqual({
+      prompt: 'Jelaskan mengapa 0 disebut bilangan genap.',
+      weight: 4,
+      type: 'essay',
     });
   });
 
@@ -352,11 +369,13 @@ describe('CbtService.start dengan penyedia paket terdaftar', () => {
     expect(attempt.timer).toBe('package');
     // Snapshot menyimpan kunci untuk dinilai server; yang sampai ke klien hanya prompt/opsi.
     const questions = attempt.questions;
-    expect(questions).toHaveLength(3);
+    expect(questions).toHaveLength(4);
     expect(questions).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ number: 1, type: 'multiple_choice' }),
-        expect.objectContaining({ number: 3, type: 'single_choice' }),
+        expect.objectContaining({ number: 1, type: 'multiple_select' }),
+        expect.objectContaining({ number: 2, type: 'true_false' }),
+        expect.objectContaining({ number: 3, type: 'multiple_choice' }),
+        expect.objectContaining({ number: 4, type: 'essay' }),
       ]),
     );
     for (const q of questions) {
@@ -382,6 +401,185 @@ describe('CbtService.start dengan penyedia paket terdaftar', () => {
 
     expect(siap.getModuleInfo().packageSourceReady).toBe(true);
     expect(kosong.getModuleInfo().packageSourceReady).toBe(false);
+  });
+});
+
+/**
+ * Baris percobaan yang tetap hidup selama satu pengujian: `select` pada
+ * `withAttempt` mengembalikannya, `UPDATE ... RETURNING` memperbaruinya.
+ * `mockDb` dari `start` tidak dipakai lagi setelah snapshot terbentuk.
+ */
+function barisPercobaan(awal: Record<string, unknown>) {
+  let baris: Record<string, unknown> = { ...awal };
+  const update = jest.fn();
+  const tx = {
+    select: () => ({
+      from: () => ({
+        where: () => ({ for: jest.fn().mockResolvedValue([baris]) }),
+      }),
+    }),
+    update: () => ({
+      set: (perubahan: Record<string, unknown>) => {
+        update(perubahan);
+        return {
+          where: () => ({
+            returning: jest
+              .fn()
+              .mockResolvedValue([(baris = { ...baris, ...perubahan })]),
+          }),
+        };
+      },
+    }),
+  };
+  const db = {
+    transaction: jest.fn(async (action: (tx: unknown) => Promise<unknown>) =>
+      action(tx),
+    ),
+  } as unknown as DrizzleDB;
+  return { db, update };
+}
+
+describe('CbtService — paket hasil rakitan admin dikerjakan sampai dinilai', () => {
+  it('start → answer keempat tipe soal → submit → skor, lalu esai dinilai pengajar', async () => {
+    const { db: dbMulai, insertRow } = mockDb({
+      tryout: [TRYOUT],
+      profil: [{ grade: '12' }],
+      subtes: SUBTES,
+      soal: SOAL,
+    });
+    const mulai = new CbtService(
+      dbMulai,
+      asLoadAuthorizedExam(new CbtPackageProvider()),
+    );
+
+    const attempt = (await mulai.start(SISWA as Student, 1)) as unknown as {
+      id: string;
+      questions: Array<{ number: number; type: string }>;
+    };
+    // Keempat tipe soal bank sampai ke klien dalam kosakata yang sama, tanpa kunci.
+    expect(attempt.questions.map((q) => q.type)).toEqual([
+      'multiple_select',
+      'true_false',
+      'multiple_choice',
+      'essay',
+    ]);
+
+    // Mulai dari snapshot yang benar-benar ditulis `start` ke baris percobaan.
+    const tersimpan = insertRow.mock.calls[0][0] as Record<string, unknown>;
+    const { db, update } = barisPercobaan({
+      id: attempt.id,
+      revision: 0,
+      section: 0,
+      answers: {},
+      essayScores: {},
+      submittedAt: null,
+      finalScore: null,
+      deadline: new Date(Date.now() + 3600000),
+      ...tersimpan,
+    });
+    const service = new CbtService(db);
+    let revisi = 0;
+
+    // Jawaban tiap tipe lewat jalur yang sama dengan `PUT .../answers/:number`.
+    const jawab = async (number: number, value: unknown) => {
+      const hasil = (await service.answer(
+        SISWA as Student,
+        attempt.id,
+        number,
+        revisi,
+        value,
+      )) as unknown as { revision: number };
+      revisi = hasil.revision;
+    };
+
+    await jawab(1, [0, 2]); // multiple_select: semua kunci dipilih
+    await jawab(2, 0); // true_false: Benar
+    await jawab(3, 1); // multiple_choice: 4
+    await jawab(4, 'Nol habis dibagi dua.'); // essay
+
+    const selesai = (await service.submit(
+      SISWA as Student,
+      attempt.id,
+      revisi,
+    )) as unknown as {
+      status: string;
+      pending: number;
+      score: number | null;
+      objective: { correct: number; wrong: number; empty: number };
+      review: Array<{ number: number; type: string; points: number | null }>;
+    };
+
+    // Esai belum dinilai: nilai akhir belum ada, tiga soal objektif sudah dinilai.
+    expect(selesai.status).toBe('pending_grading');
+    expect(selesai.pending).toBe(1);
+    // Skor sementara hanya dari soal yang sudah dinilai (4 dari 4 poin objektif);
+    // soal esai belum masuk penyebut sampai pengajar menetapkan poinnya.
+    expect(selesai.score).toBe(100);
+    expect(selesai.objective).toEqual({ correct: 3, wrong: 0, empty: 0 });
+    expect(selesai.review.map((r) => r.points)).toEqual([2, 1, 1, null]);
+
+    const dinilai = await service.recordEssayScore(attempt.id, 4, 3);
+    expect(dinilai).toMatchObject({
+      status: 'final',
+      finalScore: 88, // 7 dari 8 poin: 2 + 1 + 1 + 3
+    });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        finalScore: null,
+        submittedAt: expect.any(Date),
+      }),
+    );
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ finalScore: 88, essayScores: { 4: 3 } }),
+    );
+  });
+
+  it('menolak jawaban yang tidak sesuai tipe soal paket', async () => {
+    const { db, update } = barisPercobaan({
+      id: '22222222-2222-4222-8222-222222222222',
+      revision: 0,
+      section: 0,
+      answers: {},
+      essayScores: {},
+      submittedAt: null,
+      finalScore: null,
+      deadline: new Date(Date.now() + 3600000),
+      exam: {
+        title: 'Tryout Matematika SMA',
+        durationMinutes: 90,
+        timer: 'package',
+        autoAdvance: false,
+        sections: [
+          {
+            title: 'Penalaran Umum',
+            durationMinutes: 30,
+            questions: [
+              {
+                type: 'multiple_select',
+                prompt: 'Pilih bilangan prima.',
+                options: ['2', '4', '3'],
+                correctIndices: [0, 2],
+                weight: 2,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const service = new CbtService(db);
+
+    // Angka tunggal untuk soal pilihan majemuk ditolak sebagai 400.
+    await expect(
+      service.answer(
+        SISWA as Student,
+        '22222222-2222-4222-8222-222222222222',
+        1,
+        0,
+        0,
+      ),
+    ).rejects.toThrow('Jawaban tidak sesuai tipe soal.');
+    // Jawaban tidak sah tidak pernah ditulis ke baris percobaan.
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,21 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 
-/** Snapshot milik server, bukan DTO dari browser. Nomor soal mengikuti urutan snapshot. */
+/**
+ * Kosakata tipe soal — satu-satunya yang dipakai bank soal, mesin ujian dan
+ * frontend (#36):
+ *
+ * - `multiple_choice`: pilihan ganda satu jawaban (`correctIndex`)
+ * - `multiple_select`: pilihan ganda kompleks, banyak jawaban (`correctIndices`)
+ * - `true_false`: Benar/Salah (`correctIndex` 0 atau 1)
+ * - `essay`: esai, dinilai manual pengajar
+ *
+ * Tidak ada lagi `single_choice` (dulu nama mesin untuk pilihan ganda satu
+ * jawaban) maupun `short_answer`: bank soal tidak pernah menuliskannya, jadi
+ * tidak ada soal isian singkat yang bisa masuk ke paket.
+ *
+ * Snapshot milik server, bukan DTO dari browser. Nomor soal mengikuti urutan
+ * snapshot.
+ */
 export type Question = {
   prompt: string;
   weight: number;
@@ -8,12 +23,11 @@ export type Question = {
   image?: string;
 } & (
   | {
-      type: 'single_choice' | 'true_false';
+      type: 'multiple_choice' | 'true_false';
       options: string[];
       correctIndex: number;
     }
-  | { type: 'multiple_choice'; options: string[]; correctIndices: number[] }
-  | { type: 'short_answer'; correctAnswer: string }
+  | { type: 'multiple_select'; options: string[]; correctIndices: number[] }
   | { type: 'essay' }
 );
 
@@ -33,7 +47,12 @@ const validIndex = (value: unknown, options: string[]): value is number =>
   value >= 0 &&
   value < options.length;
 
-/** Tolak paket yang belum siap dinilai sebelum membuat attempt. */
+/**
+ * Tolak paket yang belum siap dinilai sebelum membuat attempt.
+ *
+ * `true_false` wajib tepat dua opsi: kuncinya `correctIndex` 0 atau 1, seperti
+ * yang dijaga `QuestionsService.validateQuestion` saat admin menulis soal.
+ */
 export function validateExam(exam: Exam) {
   const invalid = () => {
     throw new ConflictException('Paket belum siap diujikan.');
@@ -51,20 +70,18 @@ export function validateExam(exam: Exam) {
     for (const q of section.questions) {
       if (!q.prompt || !Number.isFinite(q.weight) || q.weight <= 0) invalid();
       switch (q.type) {
-        case 'single_choice':
+        case 'multiple_choice':
         case 'true_false':
           if (!validIndex(q.correctIndex, q.options)) invalid();
+          if (q.type === 'true_false' && q.options.length !== 2) invalid();
           break;
-        case 'multiple_choice':
+        case 'multiple_select':
           if (
             !q.correctIndices.length ||
             new Set(q.correctIndices).size !== q.correctIndices.length ||
             !q.correctIndices.every((i) => validIndex(i, q.options))
           )
             invalid();
-          break;
-        case 'short_answer':
-          if (!q.correctAnswer.trim()) invalid();
           break;
         case 'essay':
           break;
@@ -75,6 +92,10 @@ export function validateExam(exam: Exam) {
   }
 }
 
+/**
+ * Menormalkan jawaban yang dikirim browser menurut tipe soal snapshot.
+ * Jawaban kosong/`null` disimpan sebagai `null` (dihapus dari daftar jawaban).
+ */
 export function normalizeAnswer(
   q: Question,
   value: unknown,
@@ -82,7 +103,7 @@ export function normalizeAnswer(
   if (value === null) return null;
   if ('correctIndex' in q && validIndex(value, q.options)) return value;
   if (
-    q.type === 'multiple_choice' &&
+    q.type === 'multiple_select' &&
     Array.isArray(value) &&
     value.length <= q.options.length &&
     new Set(value).size === value.length &&
@@ -90,11 +111,7 @@ export function normalizeAnswer(
   ) {
     return value.length ? [...value].sort((a, b) => a - b) : null;
   }
-  if (
-    (q.type === 'short_answer' || q.type === 'essay') &&
-    typeof value === 'string' &&
-    value.length <= (q.type === 'essay' ? 20000 : 500)
-  )
+  if (q.type === 'essay' && typeof value === 'string' && value.length <= 20000)
     return value.trim() || null;
   throw new BadRequestException('Jawaban tidak sesuai tipe soal.');
 }
@@ -105,7 +122,11 @@ export function questions(exam: Exam) {
   );
 }
 
-/** Skala 0–100; soal pilihan majemuk memakai kecocokan penuh. */
+/**
+ * Skala 0–100 dengan nilai penuh per soal; soal pilihan majemuk memakai
+ * kecocokan penuh (semua kunci dipilih, tanpa pilihan berlebih) dan tanpa
+ * nilai minus. Esai yang belum dinilai menahan nilai akhir (`pending`).
+ */
 export function result(
   exam: Exam,
   answers: Answers,
@@ -122,14 +143,11 @@ export function result(
       points = essayScores[i + 1] ?? null;
     } else {
       const correct =
-        'correctIndex' in q
-          ? answer === q.correctIndex
-          : q.type === 'multiple_choice'
-            ? Array.isArray(answer) &&
-              answer.length === q.correctIndices.length &&
-              q.correctIndices.every((n) => answer.includes(n))
-            : typeof answer === 'string' &&
-              answer.toLowerCase() === q.correctAnswer.trim().toLowerCase();
+        q.type === 'multiple_select'
+          ? Array.isArray(answer) &&
+            answer.length === q.correctIndices.length &&
+            q.correctIndices.every((n) => answer.includes(n))
+          : answer === q.correctIndex;
       points = correct ? q.weight : 0;
       objective[answer === null ? 'empty' : correct ? 'correct' : 'wrong']++;
     }

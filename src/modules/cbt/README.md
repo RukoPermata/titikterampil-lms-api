@@ -17,6 +17,23 @@ Setiap mutasi mengembalikan revisi terbaru. Pada `409` baca ulang percobaan; jan
 
 **Batas integrasi:** selain status, route membutuhkan `req.user` dari autentikasi server dengan `id` UUID, `role: 'student'`, dan `level` profil terverifikasi (`401/403` jika tidak tersedia). Untuk memulai ujian baru, modul paket/soal harus menyediakan `CBT_PACKAGE_ACCESS` yang terlihat oleh `CbtModule` (kontrak `LoadAuthorizedExam` di `cbt.service.ts`). Penyedia memeriksa publikasi dan akses, lalu memberikan snapshot soal beserta kunci, aturan timer, bobot, dan kuota (`null` untuk tanpa batas) dalam transaksi. Tanpa penyedia, mulai ujian baru menghasilkan `503`. Tidak ada fallback fixture atau identitas dari browser.
 
-Penyedia `CbtPackageProvider` (`cbt-package.provider.ts`), dipasang di `CbtModule` lewat `useFactory` yang mengikat metode `loadAuthorizedExam` (token-nya bertipe fungsi murni, jadi instance kelas tidak bisa memenuhinya lewat `implements`). Ia membaca paket `published` + jenjang/kelas siswa (ADR-0002 `matchStudentToClass`), menyusun section per subtes terurut `sort_order` lalu soal per subtes lewat `question_subtests`, dan memetakan kosakata tipe bank (`multiple_select`, `multiple_choice`, `true_false`, `essay`) ke mesin ujian — peta sementara untuk #36. `timer` masih `'package'` dan `maxAttempts` `null` karena belum ada kolomnya. Paket tanpa subtes ditolak `409`, paket yang belum terbit atau tidak ada `404`, dan jenjang/kelas peserta yang tidak cocok `403`; tidak ada lagi `503`. Peserta yang belum onboarding (tanpa baris profil) juga mendapat `403`.
+Penyedia `CbtPackageProvider` (`cbt-package.provider.ts`), dipasang di `CbtModule` lewat `useFactory` yang mengikat metode `loadAuthorizedExam` (token-nya bertipe fungsi murni, jadi instance kelas tidak bisa memenuhinya lewat `implements`). Ia membaca paket `published` + jenjang/kelas siswa (ADR-0002 `matchStudentToClass`), menyusun section per subtes terurut `sort_order` lalu soal per subtes lewat `question_subtests`, dan meneruskan tipe soal bank apa adanya ke snapshot. `timer` masih `'package'` dan `maxAttempts` `null` karena belum ada kolomnya. Paket tanpa subtes ditolak `409`, paket yang belum terbit atau tidak ada `404`, dan jenjang/kelas peserta yang tidak cocok `403`; tidak ada lagi `503`. Peserta yang belum onboarding (tanpa baris profil) juga mendapat `403`.
 
-Soal objektif memakai kecocokan penuh, nilai berbobot skala 0–100. Nilai sementara tidak masuk leaderboard. Modul penilaian dapat memanggil `CbtService.recordEssayScore` setelah mengotorisasi pengajar; CBT menghitung ulang nilai final. Tidak ada endpoint siswa untuk menetapkan nilai. Aturan nilai parsial/penalti serta identitas dan peringkat seri menunggu keputusan PRD O-04/O-10.
+## Kosakata tipe soal
+
+Bank soal, mesin ujian (`exam.ts`) dan frontend memakai satu kosakata yang sama — tidak ada lapisan penerjemah di antaranya (#36):
+
+| Tipe | Bentuk snapshot | Dinilai |
+| --- | --- | --- |
+| `multiple_choice` | `options` + `correctIndex` | satu jawaban, cocok persis |
+| `multiple_select` | `options` + `correctIndices` | kecocokan penuh: semua kunci dipilih, tanpa pilihan berlebih |
+| `true_false` | `options` (2, bawaan `['Benar', 'Salah']`) + `correctIndex` 0/1 | satu jawaban, cocok persis |
+| `essay` | tanpa kunci | manual pengajar lewat `recordEssayScore` |
+
+`short_answer` (isian singkat) ada di mesin ujian lama, tetapi bank soal tidak pernah bisa menuliskannya, jadi tipe itu dibuang: tidak ada soal seperti itu yang bisa masuk ke paket. Soal dengan tipe yang tidak dikenal mesin (mis. ditulis langsung ke DB) dilewati saat paket dibaca; bila subtes jadi tanpa soal, paket ditolak `409 Paket belum siap diujikan.` daripada dinilai salah.
+
+`cbt_attempts.exam` menyimpan snapshot jsonb yang dibaca ulang saat menjawab, mengumpulkan dan menilai. Belum ada data produksi (ADR-0001), jadi belum ada snapshot yang perlu dimigrasi; snapshot yang terlanjur dibuat dengan nama tipe lama (`single_choice`, `short_answer`) tidak dikenali lagi oleh `validateExam`/`result` dan attempt-nya harus dimulai ulang, bukan diterjemahkan — menerjemahkannya di jalur baca sama dengan menghidupkan lagi adapter yang dihapus.
+
+Soal objektif memakai kecocokan penuh, nilai berbobot skala 0–100. Nilai sementara tidak masuk leaderboard. Modul penilaian dapat memanggil `CbtService.recordEssayScore` setelah mengotorisasi pengajar; CBT menghitung ulang nilai final. Tidak ada endpoint siswa untuk menetapkan nilai. Aturan v1 yang berlaku sekarang: `multiple_select` kecocokan penuh (tanpa nilai parsial) dan tanpa penalti jawaban salah. Identitas dan peringkat seri papan peringkat masih menunggu keputusan PRD O-10 (#38).
+
+Bentuk jawaban yang diterima `PUT /attempts/:id/answers/:number` menurut tipe soal: `multiple_choice` dan `true_false` satu indeks opsi (`1`), `multiple_select` array indeks (`[0, 2]`, urutan diabaikan, duplikat ditolak), `essay` teks hingga 20.000 karakter. Jawaban yang tidak sesuai tipe dijawab `400 Jawaban tidak sesuai tipe soal.`; teks kosong dan array kosong menghapus jawaban sama seperti `null`.

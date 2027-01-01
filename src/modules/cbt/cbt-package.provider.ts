@@ -19,30 +19,24 @@ import type { LoadAuthorizedExam, Student, Tx } from './cbt.service';
 const PUBLISHED = 'published';
 
 /**
- * Tipe soal bank ke kosakata mesin ujian (`exam.ts`).
- *
- * **Adaptasi sementara untuk #36.** Bank soal menulis `multiple_select`,
- * sedangkan `exam.ts` sekarang memakai `multiple_choice` untuk pilihan ganda
- * kompleks. Pemetaan ini satu-satunya tempat perbedaan kosakata ditangani dan
- * akan dihapus saat #36 menyatukan kosakata. Tipe yang tidak dikenal menjadi
- * `null` supaya paket ditolak sebagai belum siap diujikan, bukan salah nilai.
+ * Tipe soal yang dikenal mesin ujian. Kosakatanya sama persis dengan bank soal
+ * sejak #36, jadi nilai tipe diteruskan apa adanya tanpa pemetaan; tipe lain
+ * (mis. `short_answer` dari mesin ujian lama) menjadi `null` supaya paket
+ * ditolak sebagai belum siap diujikan, bukan salah nilai.
  */
-function examType(bankType: string): Question['type'] | null {
-  switch (bankType) {
+function examType(type: string): Question['type'] | null {
+  switch (type) {
     case 'multiple_choice':
-      return 'single_choice';
     case 'multiple_select':
-      return 'multiple_choice';
     case 'true_false':
-      return 'true_false';
     case 'essay':
-      return 'essay';
+      return type;
     default:
       return null;
   }
 }
 
-/** Baris soal bank yang sudah dibaca; `type` masih kosakata bank soal. */
+/** Baris soal bank yang sudah dibaca. */
 type QuestionRow = {
   type: string;
   prompt: string;
@@ -66,14 +60,15 @@ function toExamQuestion(row: QuestionRow): Question | null {
   };
   const type = examType(row.type);
   switch (type) {
-    case 'single_choice':
+    case 'multiple_choice':
     case 'true_false': {
       const options =
         row.options ?? (type === 'true_false' ? ['Benar', 'Salah'] : null);
       if (!options?.length || row.correctIndex === null) return null;
+      if (type === 'true_false' && options.length !== 2) return null;
       return { ...base, type, options, correctIndex: row.correctIndex };
     }
-    case 'multiple_choice': {
+    case 'multiple_select': {
       if (!row.options?.length || !row.correctIndices?.length) return null;
       return {
         ...base,
