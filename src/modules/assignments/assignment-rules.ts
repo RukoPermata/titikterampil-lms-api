@@ -38,6 +38,34 @@ export const ANSWER_MESSAGE = `Jawaban wajib diisi, maksimal ${MAX_ANSWER_LENGTH
  */
 export const PAST_DUE_MESSAGE = 'Tenggat tugas sudah lewat.';
 
+/** Nilai terendah tugas (#46): 0 sah — peserta bisa menjawab seluruhnya salah. */
+export const MIN_GRADE_SCORE = 0;
+
+/** Nilai tertinggi tugas (#46) — skala 0–100, sama dengan nilai tryout. */
+export const MAX_GRADE_SCORE = 100;
+
+/**
+ * Pesan galat nilai tugas. Rentang 0–100 inklusif dan bilangan bulat — sama
+ * dengan aksi frontend `gradeSubmission(submissionId, score, feedback)`
+ * (*"Nilai tugas pada rentang 0 sampai 100"*, *"nilai nol sah"*) dan
+ * `max_score` esai tryout (`100`).
+ */
+export const GRADE_SCORE_MESSAGE = 'Nilai tugas harus bilangan bulat 0–100.';
+
+/** Batas atas umpan balik pengajar (karakter), sama dengan `GradeEssayDto` (`@MaxLength(2000)`). */
+export const MAX_FEEDBACK_LENGTH = 2000;
+
+/**
+ * Pesan galat umpan balik yang bukan teks atau terlalu panjang. Kuncinya wajib
+ * ada di body (boleh string kosong untuk "tanpa komentar") — mengikuti
+ * `gradeSubmission` frontend yang menolak `feedback` bukan string.
+ */
+export const FEEDBACK_MESSAGE = `Umpan balik harus berupa teks, maksimal ${MAX_FEEDBACK_LENGTH} karakter.`;
+
+/** Pesan galat bila penyaring `graded` pada daftar pengumpulan bukan `true`/`false`. */
+export const GRADED_FILTER_MESSAGE =
+  'Filter graded harus berupa true atau false.';
+
 /** Pesan galat bila peserta sudah mengumpulkan tugas ini (satu pengumpulan per tugas). */
 export const ALREADY_SUBMITTED_MESSAGE =
   'Anda sudah mengumpulkan tugas ini; gunakan ubah jawaban.';
@@ -151,4 +179,75 @@ export function resolveAnswer(answer: unknown): string {
 export function isPastDue(dueAt: Date | null, now: Date): boolean {
   if (!dueAt) return false;
   return now.getTime() > dueAt.getTime();
+}
+
+/**
+ * Menormalkan dan memeriksa nilai tugas (#46): bilangan bulat 0–100 inklusif.
+ *
+ * **Nol sah** — peserta bisa menjawab seluruhnya salah, dan `gradeSubmission`
+ * frontend menyebutnya eksplisit (*"nilai nol sah"*). Karena itu `undefined`/
+ * `null` (tidak dikirim) ditolak: "tidak memberi nilai" bukan nilai 0, dan
+ * penilaian atas pengumpulan harus memutuskan angkanya. Pecahan (`87.5`) dan
+ * teks angka (`"87"`) juga ditolak — nilai tryout dan esai tryout bilangan
+ * bulat, dan klien mengirim `score` sebagai number.
+ *
+ * @param score Nilai mentah dari body (`score`).
+ * @returns Nilai yang sudah diperiksa (bilangan bulat 0–100).
+ * @throws BadRequestException 400 `Nilai tugas harus bilangan bulat 0–100.`
+ */
+export function resolveGradeScore(score: unknown): number {
+  if (
+    typeof score !== 'number' ||
+    !Number.isInteger(score) ||
+    score < MIN_GRADE_SCORE ||
+    score > MAX_GRADE_SCORE
+  ) {
+    throw new BadRequestException(GRADE_SCORE_MESSAGE);
+  }
+  return score;
+}
+
+/**
+ * Menormalkan dan memeriksa umpan balik pengajar (#46): teks, di-trim,
+ * **boleh kosong** (menilai tanpa komentar itu sah), maksimal 2000 karakter.
+ *
+ * Kuncinya wajib ada di body — `feedback: ""` atau `feedback: " "` berarti
+ * "dinilai tanpa komentar" dan tersimpan `null`. Yang ditolak hanya `feedback`
+ * yang **tidak dikirim sama sekali** (`undefined`) atau bukan teks: aksi
+ * frontend `gradeSubmission` menolak `typeof feedback !== 'string'`, jadi
+ * penilaian tanpa kunci `feedback` bukan bentuk yang dikirim klien.
+ *
+ * @param feedback Nilai mentah dari body (`feedback`).
+ * @returns Teks umpan balik yang sudah di-trim, atau `null` bila kosong.
+ * @throws BadRequestException 400 `Umpan balik harus berupa teks, maksimal 2000 karakter.`
+ */
+export function resolveFeedback(feedback: unknown): string | null {
+  if (typeof feedback !== 'string') {
+    throw new BadRequestException(FEEDBACK_MESSAGE);
+  }
+  const teks = feedback.trim();
+  if (teks.length > MAX_FEEDBACK_LENGTH) {
+    throw new BadRequestException(FEEDBACK_MESSAGE);
+  }
+  return teks.length > 0 ? teks : null;
+}
+
+/**
+ * Mengurai penyaring `graded` pada daftar pengumpulan (#46): `true` = hanya
+ * yang sudah dinilai, `false` = hanya yang belum (`score IS NULL`), tidak
+ * dikirim/`undefined` = semuanya.
+ *
+ * Nilai lain (`"ya"`, `"1"`, `""`) ditolak 400, bukan dianggap "semua": filter
+ * yang salah ketik akan menjawab daftar yang tampak benar tetapi bukan yang
+ * diminta — antrean "belum dinilai" yang diam-diam berisi yang sudah dinilai.
+ *
+ * @param graded Nilai mentah query (`graded`).
+ * @returns `true`, `false`, atau `null` (tanpa penyaring).
+ * @throws BadRequestException 400 `Filter graded harus berupa true atau false.`
+ */
+export function parseGradedFilter(graded: unknown): boolean | null {
+  if (graded === undefined || graded === null) return null;
+  if (graded === true || graded === 'true') return true;
+  if (graded === false || graded === 'false') return false;
+  throw new BadRequestException(GRADED_FILTER_MESSAGE);
 }

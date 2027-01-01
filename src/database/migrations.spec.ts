@@ -306,7 +306,7 @@ describe('Migrasi baseline database', () => {
     );
   });
 
-  it('tabel assignment_submissions menyimpan jawaban teks dengan batasan satu pengumpulan per peserta per tugas (#45)', () => {
+  it('tabel assignment_submissions menyimpan jawaban teks dengan batasan satu pengumpulan per peserta per tugas (#45) dan kolom penilaian yang boleh kosong (#46)', () => {
     const submissions = sql.match(
       /CREATE TABLE "assignment_submissions" \(([\s\S]*?)\n\);/,
     )?.[1];
@@ -333,9 +333,28 @@ describe('Migrasi baseline database', () => {
     expect(sql).toContain(
       'ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;',
     );
-    // Penilaian tugas (tiket #46) belum ada di #45: kolom nilai/umpan balik
-    // sengaja belum dibuat — dan antrean esai tryout tidak dipakai ulang.
-    expect(submissions).not.toMatch(/"score"/);
-    expect(submissions).not.toMatch(/"feedback"/);
+    // Penilaian tugas (tiket #46) menempel pada baris pengumpulan: `score` dan
+    // `feedback` boleh kosong (`null` = belum dinilai) dan jejak penilaiannya
+    // (`graded_at`, `graded_by`) ikut di sini — bukan tabel penilaian kedua,
+    // dan antrean esai tryout (`essay_submissions`) tidak dipakai ulang.
+    expect(submissions).toMatch(/"score" integer,/);
+    expect(submissions).not.toMatch(/"score" integer NOT NULL/);
+    expect(submissions).toMatch(/"feedback" text,/);
+    expect(submissions).not.toMatch(/"feedback" text NOT NULL/);
+    expect(submissions).toMatch(/"graded_at" timestamp with time zone,/);
+    expect(submissions).not.toMatch(
+      /"graded_at" timestamp with time zone NOT NULL/,
+    );
+    expect(submissions).toMatch(/"graded_by" uuid,/);
+    // Antrean penilaian pengajar (#46): "pengumpulan satu tugas yang belum
+    // dinilai" disaring lewat `score IS NULL`, jadi `score` ikut di indeks.
+    expect(sql).toContain(
+      'CREATE INDEX "assignment_submissions_assignment_score" ON "assignment_submissions" ("assignment_id","score");',
+    );
+    // Menghapus akun pengajar yang menilai mengosongkan jejaknya, bukan
+    // menghapus nilai peserta (SET NULL, bukan CASCADE).
+    expect(sql).toContain(
+      'ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_graded_by_users_id_fkey" FOREIGN KEY ("graded_by") REFERENCES "users"("id") ON DELETE SET NULL;',
+    );
   });
 });

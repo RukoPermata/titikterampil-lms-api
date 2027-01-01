@@ -6,6 +6,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -16,10 +17,12 @@ import {
   type AuthenticatedUser,
 } from '../../common/auth';
 import { AssignmentsService } from './assignments.service';
+import { GradeSubmissionDto } from './dto/grade-submission.dto';
+import { ListSubmissionsQueryDto } from './dto/list-submissions-query.dto';
 import { SubmitAssignmentDto, UpdateSubmissionDto } from './dto/submission.dto';
 
 /**
- * Endpoint tingkat tugas (#45) — prefix `/api/assignments`.
+ * Endpoint tingkat tugas (#45, penilaian #46) — prefix `/api/assignments`.
  *
  * Dipisah dari `ClassAssignmentsController` (prefix `classes`) karena rute ini
  * hanya membawa id tugas: halaman tugas siswa (P12) datang dari daftar tugas
@@ -28,18 +31,25 @@ import { SubmitAssignmentDto, UpdateSubmissionDto } from './dto/submission.dto';
  *
  * - `GET /api/assignments/:assignmentId` — sesi mana pun.
  * - `GET /api/assignments/:assignmentId/submissions` — pengajar pemilik kelas
- *   tugas atau admin: daftar pengumpulan seluruh peserta.
+ *   tugas atau admin: daftar pengumpulan seluruh peserta; `?graded=false`
+ *   hanya yang belum dinilai (antrean penilaian pengajar, #46), `?graded=true`
+ *   hanya yang sudah dinilai.
  * - `GET /api/assignments/:assignmentId/submissions/me` — peserta terdaftar:
- *   pengumpulan sendiri (atau `null` bila belum).
+ *   pengumpulan sendiri (atau `null` bila belum), termasuk nilai & umpan
+ *   baliknya (#46) — halaman siswa tidak butuh rute nilai tersendiri.
  * - `POST /api/assignments/:assignmentId/submissions` — peserta terdaftar:
  *   kumpulkan jawaban teks (409 bila sudah pernah).
  * - `PATCH /api/assignments/:assignmentId/submissions/me` — peserta terdaftar:
- *   ganti jawaban (aturan revisi: selama belum lewat tenggat).
+ *   ganti jawaban (aturan revisi: selama belum lewat tenggat; mengosongkan
+ *   nilai yang sudah ada).
+ * - `PATCH /api/assignments/:assignmentId/submissions/:submissionId/grade` —
+ *   pengajar pemilik kelas atau admin: nilai pengumpulan dengan `{ score,
+ *   feedback }` (#46).
  *
  * `@Roles('student')` menolak pengajar/admin di guard untuk rute pengumpulan;
- * `@Roles('teacher', 'admin')` menolak peserta untuk daftar pengumpulan.
- * Layanan memeriksa keanggotaan kelas (`class_enrollments`) dan kepemilikan
- * kelas pada tugas itu.
+ * `@Roles('teacher', 'admin')` menolak peserta untuk daftar pengumpulan dan
+ * penilaian. Layanan memeriksa keanggotaan kelas (`class_enrollments`) dan
+ * kepemilikan kelas pada tugas itu.
  */
 @Controller('assignments')
 @UseGuards(AuthGuard, RolesGuard)
@@ -61,10 +71,12 @@ export class AssignmentsController {
   async listSubmissions(
     @Param('assignmentId', ParseUUIDPipe) assignmentId: string,
     @CurrentUser() user: AuthenticatedUser,
+    @Query() query: ListSubmissionsQueryDto,
   ) {
     const rows = await this.assignmentsService.listSubmissions(
       assignmentId,
       user,
+      query.graded,
     );
     return { status: 'success', data: rows };
   }
@@ -113,6 +125,28 @@ export class AssignmentsController {
     const row = await this.assignmentsService.updateMySubmission(
       assignmentId,
       dto.answer,
+      user,
+    );
+    return { status: 'success', data: row };
+  }
+
+  // PATCH /api/assignments/:assignmentId/submissions/:submissionId/grade —
+  // pengajar pemilik kelas atau admin menilai satu pengumpulan (#46):
+  // body `{ score, feedback }`. `:submissionId` adalah segmen tetap keempat
+  // (`submissions/<uuid>/grade`), jadi tidak tertukar dengan `submissions/me`
+  // (tiga segmen) maupun `PATCH .../submissions` yang tidak ada.
+  @Roles('teacher', 'admin')
+  @Patch(':assignmentId/submissions/:submissionId/grade')
+  async gradeSubmission(
+    @Param('assignmentId', ParseUUIDPipe) assignmentId: string,
+    @Param('submissionId', ParseUUIDPipe) submissionId: string,
+    @Body() dto: GradeSubmissionDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const row = await this.assignmentsService.gradeSubmission(
+      assignmentId,
+      submissionId,
+      dto,
       user,
     );
     return { status: 'success', data: row };

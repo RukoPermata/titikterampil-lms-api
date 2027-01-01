@@ -1,5 +1,6 @@
 import {
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -19,9 +20,8 @@ import { usersTable } from './users.schema';
 // berbeda, dan antrean penilaian tryout yang sudah berjalan tidak dirombak
 // untuk melayani tugas kelas (tiket #46: "different tables, different UX").
 //
-// Kolom nilai & umpan balik **belum** ada di sini — itu milik tiket #46
-// (penilaian tugas), yang menambahkan `score`, `feedback`, `graded_at`,
-// `graded_by` ke `assignment_submissions`.
+// Nilai dan umpan balik pengajar menempel pada baris `assignment_submissions`
+// (#46), bukan tabel penilaian kedua — lihat tabel itu di bawah.
 export const assignmentsTable = pgTable(
   'assignments',
   {
@@ -67,10 +67,20 @@ export const assignmentsTable = pgTable(
   ],
 );
 
-// Pengumpulan jawaban peserta untuk satu tugas (#45): satu baris per peserta per
-// tugas, berisi jawaban teks. Nilai dan umpan balik pengajar menyusul di tiket
-// #46 — **jangan** menambah kolom itu di sini; #46 menambah `score`,
-// `feedback`, `graded_at`, `graded_by` ke tabel ini tanpa mengubah tabel lain.
+// Pengumpulan jawaban peserta untuk satu tugas (#45) sekaligus **permukaan
+// penilaiannya** (#46): satu baris per peserta per tugas, berisi jawaban teks,
+// nilai pengajar (`score`), umpan balik (`feedback`), dan jejak penilaian
+// (`graded_at`, `graded_by`).
+//
+// Nilai menempel pada baris pengumpulan, **bukan** tabel penilaian kedua: yang
+// dinilai adalah jawaban baris ini (bukan sekumpulan jawaban per soal seperti
+// esai tryout), dan "satu peserta satu pengumpulan per tugas" (indeks unik di
+// bawah) berarti satu baris = satu jawaban = satu nilai. Dengan begitu
+// `graded_at IS NULL` / `score IS NULL` langsung berarti "belum dinilai" —
+// antrean penilaian pengajar cukup menyaring kolom itu, tanpa tabel atau enum
+// status baru. Tiket #46 "different tables, different UX" soal **antrean esai
+// tryout** (`essay_submissions` + modul `grading` yang tidak diubah sama
+// sekali), bukan soal menambah tabel di sini.
 //
 // Batasan unik `(assignment_id, student_id)`: satu peserta mengumpulkan satu
 // tugas paling banyak sekali. Mengubah jawaban adalah `PATCH` pada baris yang
@@ -99,7 +109,30 @@ export const assignmentSubmissionsTable = pgTable(
     submittedAt: timestamp('submitted_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
-    // Waktu perubahan terakhir jawaban (PATCH).
+    // Nilai pengajar (#46): bilangan bulat 0–100 (rentang yang sama dengan
+    // nilai tryout dan `max_score` esai), **boleh `null`** = belum dinilai.
+    // Bukan `NOT NULL DEFAULT 0`: nol adalah nilai sah (peserta menjawab
+    // seluruhnya salah), jadi "belum dinilai" tidak boleh disamarkan sebagai 0
+    // — itulah perbedaan yang dijaga halaman siswa ("belum dinilai" vs "nilai
+    // 0") dan antrean pengajar (`graded=false` = `score IS NULL`). Rentangnya
+    // dijaga DTO + layanan (`resolveGradeScore`), bukan CHECK constraint —
+    // repo ini tidak memakai CHECK di tabel mana pun.
+    score: integer('score'),
+    // Umpan balik pengajar (#46): teks bebas, **boleh `null`** — dinilai tanpa
+    // komentar tetap sah, walau body `PATCH .../grade` mewajibkan kuncinya ada
+    // (`feedback: ""` untuk tanpa komentar; lihat README modul).
+    feedback: text('feedback'),
+    // Waktu penilaian terakhir (#46). `null` = belum dinilai. Menilai ulang
+    // menimpanya dengan waktu sekarang, sama seperti `graded_by`.
+    gradedAt: timestamp('graded_at', { withTimezone: true }),
+    // Pengajar yang menilai (FK `users`). `on delete set null`: menghapus akun
+    // pengajar tidak menghapus nilai peserta — nilainya tetap, jejak penilainya
+    // yang dikosongkan. Jejak audit, **bukan** aturan akses: aturan menilai
+    // memeriksa `classes.teacher_id` saat itu.
+    gradedBy: uuid('graded_by').references(() => usersTable.id, {
+      onDelete: 'set null',
+    }),
+    // Waktu perubahan terakhir baris (PATCH jawaban maupun PATCH nilai).
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -115,6 +148,14 @@ export const assignmentSubmissionsTable = pgTable(
     // "Pengumpulan milik seorang peserta" — halaman tugas siswa (#45) dan
     // antrean penilaian pengajar (#46) mencari lewat `student_id`.
     index('assignment_submissions_student_id').on(t.studentId),
+    // Antrean penilaian pengajar (#46): "pengumpulan satu tugas yang belum
+    // dinilai" = `assignment_id = ? AND score IS NULL`. Kolom `score` ikut di
+    // indeks supaya daftar pengumpulan satu tugas (yang juga disaring
+    // `graded=true|false`) tetap terlayani saat tabel membesar.
+    index('assignment_submissions_assignment_score').on(
+      t.assignmentId,
+      t.score,
+    ),
   ],
 );
 

@@ -132,6 +132,28 @@ index, the `class_id`/`due_at` index, the four foreign keys, the nullable
 `due_at` and the absence of `score`/`feedback` on `assignment_submissions`.
 The "fifteen tables" wording above describes the state before #45.
 
+**Update (2027-01-02, #46).** The baseline was regenerated once more by the
+assignment grading seam (#46). The columns were added to the existing
+seventeenth table `assignment_submissions` — no new table, no enum: `score`
+integer **nullable** (0–100 guarded by the DTO and the service, not a CHECK
+constraint — this repo uses none), `feedback` text **nullable**, `graded_at`
+timestamptz **nullable** (`null` = not graded yet), and `graded_by` nullable FK
+to `users` with `ON DELETE SET NULL` (deleting the grading teacher keeps the
+student's score), plus the index `assignment_submissions_assignment_score` on
+`(assignment_id, score)` for "submissions of one assignment awaiting grading"
+(`score IS NULL`). The grade lives on the submission row rather than in a
+second grading table because one submission is one answer is one score, and
+`score IS NULL` already means "ungraded" without a status enum; the tryout essay
+queue (`essay_submissions`, the `grading` module) is untouched — "separate from
+the essay grading queue" is about that queue, not about adding a table. The
+baseline is now `drizzle/20270101223522_baseline/`; `src/database/migrations.spec.ts`
+pins the nullable `score`/`feedback`/`graded_at`/`graded_by` columns, the
+`(assignment_id, score)` index and the `SET NULL` foreign key — the #45 assertion
+that `assignment_submissions` had no `score`/`feedback` is replaced by the
+assertion that they exist and are nullable. The "seventeen tables, seven enum
+types, … the absence of `score`/`feedback` on `assignment_submissions`" wording
+above describes the state before #46.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

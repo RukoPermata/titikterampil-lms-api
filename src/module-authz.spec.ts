@@ -1073,6 +1073,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
   it('tugas kelas: baca sesi mana pun, tulis pengajar pemilik kelas atau admin (#45)', async () => {
     const CLASS_ID = '11111111-1111-4111-8111-111111111111';
     const ASSIGNMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const SUBMISSION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     const tugas = {
       id: ASSIGNMENT_ID,
       classId: CLASS_ID,
@@ -1097,6 +1098,10 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       ['GET', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
       ['POST', `/api/assignments/${ASSIGNMENT_ID}/submissions`],
       ['PATCH', `/api/assignments/${ASSIGNMENT_ID}/submissions/me`],
+      [
+        'PATCH',
+        `/api/assignments/${ASSIGNMENT_ID}/submissions/${SUBMISSION_ID}/grade`,
+      ],
     ] as Array<[string, string]>) {
       const response = await fetch(`${baseUrl}${path}`, { method });
       expect([method, path, response.status]).toEqual([method, path, 401]);
@@ -1472,6 +1477,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
     expect(listSubmissions).toHaveBeenCalledWith(
       ASSIGNMENT_ID,
       expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+      undefined,
     );
     const listBody = (await list.json()) as {
       status: string;
@@ -1512,6 +1518,167 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       },
     );
     expect(adminPost.status).toBe(403);
+  });
+
+  it('penilaian tugas: pengajar/admin menilai pengumpulan, peserta ditolak 403, body divalidasi DTO (#46)', async () => {
+    const ASSIGNMENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const SUBMISSION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const dinilai = {
+      id: SUBMISSION_ID,
+      assignmentId: ASSIGNMENT_ID,
+      studentId: VOUCHER_ID,
+      studentName: 'Ani',
+      studentEmail: 'ani@example.test',
+      answer: 'x = 3',
+      submittedAt: '2027-01-02T02:00:00.000Z',
+      updatedAt: '2027-01-02T03:00:00.000Z',
+      score: 87,
+      feedback: 'Langkahnya benar.',
+      gradedAt: '2027-01-02T03:00:00.000Z',
+      gradedBy: VOUCHER_ID,
+    };
+
+    // Pengajar pemilik kelas menilai: body `{ score, feedback }` diteruskan ke
+    // layanan, penilai dari sesi (`@CurrentUser()`), dan bentuk respons sama
+    // dengan daftar pengumpulan (termasuk field penilaian).
+    const gradeSubmission = jest.fn().mockResolvedValue(dinilai);
+    const listSubmissions = jest.fn().mockResolvedValue([dinilai]);
+    await boot(TEACHER, { assignments: { gradeSubmission, listSubmissions } });
+
+    const dinilaiResponse = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/${SUBMISSION_ID}/grade`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score: 87, feedback: '  Langkahnya benar.  ' }),
+      },
+    );
+    expect(dinilaiResponse.status).toBe(200);
+    expect(gradeSubmission).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      SUBMISSION_ID,
+      { score: 87, feedback: 'Langkahnya benar.' },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const dinilaiBody = (await dinilaiResponse.json()) as {
+      status: string;
+      data: { score: number; feedback: string; gradedBy: string };
+    };
+    expect(dinilaiBody).toMatchObject({ status: 'success' });
+    expect(dinilaiBody.data).toMatchObject({
+      score: 87,
+      feedback: 'Langkahnya benar.',
+      gradedBy: VOUCHER_ID,
+    });
+
+    // Antrean penilaian pengajar: `?graded=false` diteruskan ke layanan.
+    const antrean = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions?graded=false`,
+      { headers: headers(TEACHER) },
+    );
+    expect(antrean.status).toBe(200);
+    expect(listSubmissions).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      expect.objectContaining({ role: 'teacher' }),
+      'false',
+    );
+
+    // Body yang tidak sah ditolak DTO 400 sebelum layanan dipanggil: nilai di
+    // luar 0–100, pecahan, teks angka, dan `feedback` yang tidak dikirim.
+    for (const body of [
+      { score: 101, feedback: 'Baik.' },
+      { score: -1, feedback: 'Baik.' },
+      { score: 87.5, feedback: 'Baik.' },
+      { score: '87', feedback: 'Baik.' },
+      { score: 87 },
+      { feedback: 'Baik.' },
+    ]) {
+      const buruk = await fetch(
+        `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/${SUBMISSION_ID}/grade`,
+        {
+          method: 'PATCH',
+          headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      expect([JSON.stringify(body), buruk.status]).toEqual([
+        JSON.stringify(body),
+        400,
+      ]);
+    }
+    expect(gradeSubmission).toHaveBeenCalledTimes(1);
+
+    // Filter `graded` di luar "true"/"false" ditolak DTO 400.
+    const filterBuruk = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions?graded=ya`,
+      { headers: headers(TEACHER) },
+    );
+    expect(filterBuruk.status).toBe(400);
+    expect(listSubmissions).toHaveBeenCalledTimes(1);
+
+    // `:submissionId` bukan uuid ditolak ParseUUIDPipe sebelum layanan.
+    const bukanUuid = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/bukan-uuid/grade`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score: 87, feedback: 'Baik.' }),
+      },
+    );
+    expect(bukanUuid.status).toBe(400);
+
+    // Admin boleh menilai (superuser tulis modul lain).
+    const adminGrade = jest.fn().mockResolvedValue(dinilai);
+    await app.close();
+    await boot(ADMIN, { assignments: { gradeSubmission: adminGrade } });
+    const adminResponse = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/${SUBMISSION_ID}/grade`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score: 87, feedback: 'Baik.' }),
+      },
+    );
+    expect(adminResponse.status).toBe(200);
+    expect(adminGrade).toHaveBeenCalledWith(
+      ASSIGNMENT_ID,
+      SUBMISSION_ID,
+      { score: 87, feedback: 'Baik.' },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'admin' }),
+    );
+
+    // Peserta tidak boleh menilai — ditolak guard 403 sebelum layanan.
+    const studentGrade = jest.fn();
+    await app.close();
+    await boot(STUDENT, { assignments: { gradeSubmission: studentGrade } });
+    const siswaMenilai = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/${SUBMISSION_ID}/grade`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score: 100, feedback: 'Saya beri diri 100.' }),
+      },
+    );
+    expect(siswaMenilai.status).toBe(403);
+    expect(studentGrade).not.toHaveBeenCalled();
+
+    // Peserta tetap melihat nilainya lewat `me` — bentuk yang sama membawa
+    // `score`/`feedback` tanpa rute baru.
+    const getMySubmission = jest.fn().mockResolvedValue(dinilai);
+    await app.close();
+    await boot(STUDENT, { assignments: { getMySubmission } });
+    const me = await fetch(
+      `${baseUrl}/api/assignments/${ASSIGNMENT_ID}/submissions/me`,
+      { headers: headers(STUDENT) },
+    );
+    expect(me.status).toBe(200);
+    const meBody = (await me.json()) as {
+      data: { score: number; feedback: string };
+    };
+    expect(meBody.data).toMatchObject({
+      score: 87,
+      feedback: 'Langkahnya benar.',
+    });
   });
 
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {

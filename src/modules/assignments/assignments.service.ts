@@ -7,7 +7,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { AuthenticatedUser, UserRole } from '../../common/auth';
 import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
@@ -27,8 +27,11 @@ import {
   PAST_DUE_MESSAGE,
   isPastDue,
   parseDueAt,
+  parseGradedFilter,
   resolveAnswer,
   resolveAssignmentTitle,
+  resolveFeedback,
+  resolveGradeScore,
   resolveInstructions,
 } from './assignment-rules';
 import { CreateAssignmentDto } from './dto/create-assignment.dto';
@@ -58,13 +61,22 @@ export type AssignmentView = {
 };
 
 /**
- * Bentuk satu pengumpulan untuk klien (#45). Mengikuti kandidat frontend
- * `submitAssignment` (`{ assignmentId, answer }`) ditambah identitas peserta,
- * nama/emailnya dari JOIN `users`, dan cap waktu.
+ * Bentuk satu pengumpulan untuk klien (#45, nilai menyusul di #46). Mengikuti
+ * kandidat frontend `submitAssignment` (`{ assignmentId, answer }`) ditambah
+ * identitas peserta, nama/emailnya dari JOIN `users`, dan cap waktu.
  *
- * **Tidak ada** `score`/`feedback` di sini: penilaian tugas adalah tiket #46
- * (tabel `assignment_submissions` akan mendapat kolomnya, dan bentuk ini
- * mendapat field-nya, tanpa mengubah kontrak pengumpulan #45).
+ * Field penilaian (#46) ikut di sini supaya **satu bentuk** melayani ketiga
+ * pembaca: daftar pengumpulan pengajar, `GET .../submissions/me` siswa, dan
+ * respons `POST`/`PATCH` pengumpulan — halaman tugas siswa (P12) mendapat
+ * nilai dan umpan baliknya tanpa rute baru.
+ *
+ * - `score`: bilangan bulat 0–100, atau `null` = **belum dinilai** (bukan 0 —
+ *   nol adalah nilai sah);
+ * - `feedback`: teks pengajar, atau `null` (dinilai tanpa komentar, atau belum
+ *   dinilai);
+ * - `gradedAt`: waktu penilaian terakhir, `null` = belum dinilai;
+ * - `gradedBy`: id pengajar penilai, `null` bila belum dinilai atau akunnya
+ *   sudah dihapus (`ON DELETE SET NULL`).
  */
 export type SubmissionView = {
   id: string;
@@ -75,6 +87,10 @@ export type SubmissionView = {
   answer: string;
   submittedAt: Date;
   updatedAt: Date;
+  score: number | null;
+  feedback: string | null;
+  gradedAt: Date | null;
+  gradedBy: string | null;
 };
 
 /** Menyusun baris `assignments` menjadi bentuk respons. */
@@ -110,6 +126,10 @@ function toSubmissionView(row: {
     answer: row.submission.answer,
     submittedAt: row.submission.submittedAt,
     updatedAt: row.submission.updatedAt,
+    score: row.submission.score,
+    feedback: row.submission.feedback,
+    gradedAt: row.submission.gradedAt,
+    gradedBy: row.submission.gradedBy,
   };
 }
 
@@ -117,13 +137,13 @@ function toSubmissionView(row: {
 const ADMIN: UserRole = 'admin';
 
 /**
- * Layanan tugas kelas & pengumpulan peserta (#45).
+ * Layanan tugas kelas & pengumpulan peserta (#45) beserta penilaiannya (#46).
  *
  * Dua kelompok rute berbagi modul ini:
  * - sub-rute kelas `/api/classes/:id/assignments` — daftar tugas satu kelas
  *   dan tulis tugas oleh pengajar pemilik kelas atau admin;
- * - rute tugas `/api/assignments/:assignmentId/...` — detail satu tugas dan
- *   pengumpulan jawaban peserta.
+ * - rute tugas `/api/assignments/:assignmentId/...` — detail satu tugas,
+ *   pengumpulan jawaban peserta, dan penilaian pengumpulan oleh pengajar.
  *
  * Aturan akses (diputuskan di sini, lihat README modul):
  * - **Baca tugas** (`findAll`, `findOne`): sesi mana pun — sama dengan aturan
@@ -135,6 +155,8 @@ const ADMIN: UserRole = 'admin';
  *   berperan `student`.
  * - **Melihat pengumpulan** (`listSubmissions`): pengajar pemilik kelas atau
  *   admin; peserta melihat pengumpulannya sendiri lewat `getMySubmission`.
+ * - **Menilai** (`gradeSubmission`): pengajar pemilik kelas atau admin — aturan
+ *   akses yang sama dengan `listSubmissions` (`requireTeacherOfAssignment`).
  */
 @Injectable()
 export class AssignmentsService {
@@ -279,8 +301,8 @@ export class AssignmentsService {
 
   /**
    * Memastikan pemanggil adalah pengajar pemilik kelas tugas atau admin —
-   * untuk rute tingkat tugas (`/api/assignments/:id/submissions`) yang tidak
-   * membawa id kelas di URL.
+   * untuk rute tingkat tugas (`/api/assignments/:id/submissions`,
+   * `.../submissions/:submissionId/grade`) yang tidak membawa id kelas di URL.
    *
    * Pemanggil berperan selain `teacher`/`admin` ditolak lebih dulu, sebelum
    * membaca kelas: rute itu `@Roles('teacher', 'admin')` di controller, dan
@@ -288,16 +310,19 @@ export class AssignmentsService {
    *
    * @param tugas Tugas yang sudah dibaca.
    * @param actor Identitas sesi.
+   * @param tindakan Kata kerja untuk pesan galat (`'melihat'`/`'menilai'`) —
+   *   pemanggil tidak boleh mendapat pesan "melihat" saat mencoba menilai.
    * @throws ForbiddenException 403 bila bukan pengajar/admin atau bukan
    *   pengajar kelas ini.
    */
   private async requireTeacherOfAssignment(
     tugas: Assignment,
     actor: AssignmentActor,
+    tindakan: 'melihat' | 'menilai' = 'melihat',
   ): Promise<void> {
     if (actor.role !== 'teacher' && actor.role !== ADMIN) {
       throw new ForbiddenException(
-        'Hanya pengajar kelas ini yang dapat melihat pengumpulan tugas.',
+        `Hanya pengajar kelas ini yang dapat ${tindakan} pengumpulan tugas.`,
       );
     }
     if (actor.role === ADMIN) return;
@@ -310,7 +335,7 @@ export class AssignmentsService {
 
     if (kelas?.teacherId !== actor.id) {
       throw new ForbiddenException(
-        'Anda bukan pengajar kelas ini; pengumpulan tugas kelas lain tidak dapat dibaca.',
+        `Anda bukan pengajar kelas ini; pengumpulan tugas kelas lain tidak dapat ${tindakan}.`,
       );
     }
   }
@@ -527,20 +552,37 @@ export class AssignmentsService {
    * terurut nama peserta lalu `submittedAt` (dan `id` sebagai pemutus
    * terakhir).
    *
+   * Penyaring `graded` (#46) opsional: `false` = hanya yang belum dinilai
+   * (`score IS NULL`) — itulah antrean penilaian pengajar; `true` = hanya yang
+   * sudah dinilai; `null`/tidak dikirim = semuanya. Tanpa penyaring pun klien
+   * bisa menyaring sendiri karena tiap baris membawa `score`/`gradedAt`, tetapi
+   * penyaring di sini yang menjawab "pengumpulan mana yang menunggu dinilai"
+   * tanpa mengunduh seluruh daftar.
+   *
    * Aturan akses: pengajar pemilik kelas tugas atau admin — diperiksa
    * `requireTeacherOfAssignment`. Peserta **tidak** membaca daftar ini (jawaban
    * peserta lain bukan untuknya) — ia memakai `getMySubmission`.
    *
    * @param assignmentId Id tugas (uuid).
    * @param actor Identitas sesi.
+   * @param graded `true`/`false` untuk menyaring status penilaian, `null` = tanpa penyaring.
    * @returns Daftar pengumpulan tugas, terurut nama.
    */
   async listSubmissions(
     assignmentId: string,
     actor: AssignmentActor,
+    graded: unknown = null,
   ): Promise<SubmissionView[]> {
     const tugas = await this.requireAssignmentById(assignmentId);
     await this.requireTeacherOfAssignment(tugas, actor);
+
+    const penyaring = parseGradedFilter(graded);
+    const kondisi = [eq(assignmentSubmissionsTable.assignmentId, assignmentId)];
+    if (penyaring === true) {
+      kondisi.push(isNotNull(assignmentSubmissionsTable.score));
+    } else if (penyaring === false) {
+      kondisi.push(isNull(assignmentSubmissionsTable.score));
+    }
 
     const rows = await this.db
       .select({
@@ -553,7 +595,7 @@ export class AssignmentsService {
         usersTable,
         eq(assignmentSubmissionsTable.studentId, usersTable.id),
       )
-      .where(eq(assignmentSubmissionsTable.assignmentId, assignmentId))
+      .where(and(...kondisi))
       .orderBy(
         asc(usersTable.fullname),
         asc(assignmentSubmissionsTable.submittedAt),
@@ -665,6 +707,15 @@ export class AssignmentsService {
    * `Tenggat tugas sudah lewat.` (pengajar dapat memberi perpanjangan lewat
    * `PATCH` tenggat tugas).
    *
+   * **Revisi mengosongkan nilai (#46)**: bila pengumpulan sudah dinilai lalu
+   * jawabannya diganti, `score`, `feedback`, `graded_at`, dan `graded_by`
+   * dikembalikan ke `null` — pengajar menilai **teks yang lain**, jadi nilai
+   * lama tidak berlaku lagi dan pengumpulan itu muncul kembali di antrean
+   * "belum dinilai" (`GET .../submissions?graded=false`) untuk dinilai ulang.
+   * Mempertahankan nilai lama akan membuat siswa melihat nilai untuk jawaban
+   * yang sudah tidak ada. Nilai yang dikosongkan tidak bisa dipulihkan siswa —
+   * hanya pengajar yang bisa menilai lagi.
+   *
    * `submittedAt` (kapan pertama kali dikumpulkan) tidak berubah; yang
    * bergerak `updatedAt`.
    *
@@ -686,9 +737,39 @@ export class AssignmentsService {
     this.assertBeforeDue(tugas, now);
 
     const teks = resolveAnswer(answer);
+    // Baca jawaban lama dulu: pengiriman ulang teks yang **sama persis** adalah
+    // no-op, jadi nilai pengajar tidak boleh ikut terhapus (hanya teks yang
+    // benar-benar berubah yang membatalkan penilaian, #46).
+    const [existing] = await this.db
+      .select({ answer: assignmentSubmissionsTable.answer })
+      .from(assignmentSubmissionsTable)
+      .where(
+        and(
+          eq(assignmentSubmissionsTable.assignmentId, assignmentId),
+          eq(assignmentSubmissionsTable.studentId, actor.id),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException('Belum ada pengumpulan untuk diubah.');
+    }
+    const berubah = existing.answer !== teks;
     const [updated] = await this.db
       .update(assignmentSubmissionsTable)
-      .set({ answer: teks, updatedAt: now })
+      .set({
+        answer: teks,
+        updatedAt: now,
+        ...(berubah
+          ? {
+              // Revisi jawaban = penilaian lama tidak berlaku lagi (#46).
+              score: null,
+              feedback: null,
+              gradedAt: null,
+              gradedBy: null,
+            }
+          : {}),
+      })
       .where(
         and(
           eq(assignmentSubmissionsTable.assignmentId, assignmentId),
@@ -701,6 +782,109 @@ export class AssignmentsService {
       throw new NotFoundException('Belum ada pengumpulan untuk diubah.');
     }
     return this.requireSubmissionView(assignmentId, actor.id);
+  }
+
+  /**
+   * Menilai satu pengumpulan tugas (#46) — `PATCH
+   * /api/assignments/:assignmentId/submissions/:submissionId/grade`.
+   *
+   * Urutan pemeriksaan (semua sebelum menulis apa pun):
+   * 1. tugas ada → 404 `Tugas dengan ID ... tidak ditemukan.`;
+   * 2. pengajar pemilik kelas tugas atau admin → 403 (peserta 403 di guard
+   *    `@Roles('teacher', 'admin')`, pengajar kelas lain 403 di
+   *    `requireTeacherOfAssignment`);
+   * 3. nilai bilangan bulat 0–100 → 400 `Nilai tugas harus bilangan bulat 0–100.`;
+   * 4. umpan balik teks ≤ 2000 karakter (boleh kosong → `null`) → 400;
+   * 5. pengumpulan milik **tugas ini** ada → 404 `Pengumpulan dengan ID ...
+   *    tidak ditemukan.` (id pengumpulan tugas lain juga 404 — bagi rute ini
+   *    pengumpulan itu memang tidak ada, sama seperti tugas milik kelas lain).
+   *
+   * **Menilai ulang menimpa nilai lama** (`PATCH` kedua pada pengumpulan yang
+   * sama): `score`/`feedback` diganti, `graded_at` = sekarang, `graded_by` =
+   * penilai yang sekarang. Tidak ada riwayat nilai — tiket #46 meminta satu
+   * nilai dan satu umpan balik per pengumpulan.
+   *
+   * Menilai tidak memeriksa tenggat: pengajar boleh menilai kapan pun, sebelum
+   * maupun sesudah tenggat (jawaban bisa direvisi sebelum tenggat — lihat
+   * `updateMySubmission` — dan pengajar menilai jawaban yang berlaku saat ini).
+   *
+   * @param assignmentId Id tugas (uuid).
+   * @param submissionId Id pengumpulan (uuid) — harus milik tugas ini.
+   * @param dto `{ score, feedback }` mentah dari body.
+   * @param actor Identitas sesi (pengajar pemilik kelas atau admin).
+   * @param now Waktu sekarang (disuntikkan untuk pengujian `graded_at`).
+   * @returns Pengumpulan setelah dinilai (bentuk sama dengan `listSubmissions`).
+   */
+  async gradeSubmission(
+    assignmentId: string,
+    submissionId: string,
+    dto: { score?: unknown; feedback?: unknown },
+    actor: AssignmentActor,
+    now: Date = new Date(),
+  ): Promise<SubmissionView> {
+    const tugas = await this.requireAssignmentById(assignmentId);
+    await this.requireTeacherOfAssignment(tugas, actor, 'menilai');
+
+    const score = resolveGradeScore(dto.score);
+    const feedback = resolveFeedback(dto.feedback);
+
+    const [updated] = await this.db
+      .update(assignmentSubmissionsTable)
+      .set({
+        score,
+        feedback,
+        gradedAt: now,
+        gradedBy: actor.id,
+        updatedAt: now,
+      })
+      // Disaring oleh tugas **dan** id pengumpulan: pengumpulan tugas lain
+      // tidak boleh ternilai lewat URL tugas ini.
+      .where(
+        and(
+          eq(assignmentSubmissionsTable.id, submissionId),
+          eq(assignmentSubmissionsTable.assignmentId, assignmentId),
+        ),
+      )
+      .returning();
+
+    if (!updated) {
+      throw new NotFoundException(
+        `Pengumpulan dengan ID ${submissionId} tidak ditemukan.`,
+      );
+    }
+    return this.requireSubmissionViewById(submissionId);
+  }
+
+  /**
+   * Membaca ulang satu pengumpulan (dengan nama/email peserta) berdasarkan
+   * id pengumpulannya — dipakai `gradeSubmission` supaya responsnya sama
+   * bentuknya dengan daftar pengumpulan.
+   * @param submissionId Id pengumpulan.
+   * @throws InternalServerErrorException 500 bila baris hilang setelah ditulis.
+   */
+  private async requireSubmissionViewById(
+    submissionId: string,
+  ): Promise<SubmissionView> {
+    const [row] = await this.db
+      .select({
+        submission: assignmentSubmissionsTable,
+        fullname: usersTable.fullname,
+        email: usersTable.email,
+      })
+      .from(assignmentSubmissionsTable)
+      .innerJoin(
+        usersTable,
+        eq(assignmentSubmissionsTable.studentId, usersTable.id),
+      )
+      .where(eq(assignmentSubmissionsTable.id, submissionId))
+      .limit(1);
+
+    if (!row) {
+      // Baru saja ditulis; tidak ditemukan hanya mungkin karena kegagalan
+      // basis data (mis. peserta terhapus bersamaan).
+      throw new InternalServerErrorException('Gagal menyimpan pengumpulan.');
+    }
+    return toSubmissionView(row);
   }
 
   /**

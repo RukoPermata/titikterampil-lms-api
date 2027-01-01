@@ -4,16 +4,23 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { DrizzleDB } from '../../database/database.module';
 import {
   ANSWER_MESSAGE,
   ASSIGNMENT_DUE_AT_MESSAGE,
   ASSIGNMENT_INSTRUCTIONS_MESSAGE,
   ASSIGNMENT_TITLE_MESSAGE,
+  FEEDBACK_MESSAGE,
+  GRADE_SCORE_MESSAGE,
+  GRADED_FILTER_MESSAGE,
   PAST_DUE_MESSAGE,
   isPastDue,
   parseDueAt,
+  parseGradedFilter,
   resolveAnswer,
+  resolveFeedback,
+  resolveGradeScore,
 } from './assignment-rules';
 import { AssignmentsService } from './assignments.service';
 
@@ -75,8 +82,28 @@ const pengumpulanSiswa = {
   assignmentId: TUGAS_ID,
   studentId: SISWA_ID,
   answer: 'Kurangkan 4 dari kedua sisi, lalu bagi dua sehingga x = 3.',
+  score: null,
+  feedback: null,
+  gradedAt: null,
+  gradedBy: null,
   submittedAt: new Date('2027-01-02T02:00:00Z'),
   updatedAt: new Date('2027-01-02T02:00:00Z'),
+};
+
+/** Pengumpulan yang sudah dinilai pengajar pemilik kelas. */
+const pengumpulanDinilai = {
+  ...pengumpulanSiswa,
+  score: 87,
+  feedback: 'Langkahnya benar; tuliskan alasan tiap langkah.',
+  gradedAt: SEKARANG,
+  gradedBy: GURU_ID,
+  updatedAt: SEKARANG,
+};
+
+const pengumpulanDinilaiDenganNama = {
+  submission: pengumpulanDinilai,
+  fullname: 'Ani',
+  email: 'ani@example.test',
 };
 
 /** Baris pengumpulan beserta identitas peserta dari JOIN `users`. */
@@ -98,20 +125,25 @@ const pengumpulanDenganNama = {
  */
 function selectSequence(...hasil: unknown[][]) {
   const sisa = [...hasil];
-  return jest.fn(() => {
+  const whereCalls: unknown[] = [];
+  const select = jest.fn(() => {
     const rows: unknown[] =
       sisa.length > 1 ? (sisa.shift() as unknown[]) : (sisa[0] ?? []);
     const builder = {
       from: () => builder,
       innerJoin: () => builder,
       leftJoin: () => builder,
-      where: () => builder,
+      where: (kondisi?: unknown) => {
+        whereCalls.push(kondisi);
+        return builder;
+      },
       orderBy: jest.fn(() => Promise.resolve(rows)),
       limit: jest.fn(() => Promise.resolve(rows)),
       then: (resolve: (value: unknown[]) => void) => resolve(rows),
     };
     return builder;
   });
+  return { select, whereCalls };
 }
 
 /** Baris keanggotaan kelas — bukti peserta terdaftar. */
@@ -139,9 +171,10 @@ function mockDb(...selectResults: unknown[][]) {
   const updateWhere = jest.fn().mockReturnValue({ returning: updateReturning });
   const updateSet = jest.fn().mockReturnValue({ where: updateWhere });
   const deleteWhere = jest.fn().mockResolvedValue([]);
+  const { select, whereCalls } = selectSequence(...selectResults);
   return {
     db: {
-      select: selectSequence(...selectResults),
+      select,
       insert: jest.fn().mockReturnValue({ values: insertValues }),
       update: jest.fn().mockReturnValue({ set: updateSet }),
       delete: jest.fn().mockReturnValue({ where: deleteWhere }),
@@ -152,6 +185,7 @@ function mockDb(...selectResults: unknown[][]) {
     updateReturning,
     updateWhere,
     deleteWhere,
+    whereCalls,
   };
 }
 
@@ -516,6 +550,11 @@ describe('AssignmentsService.submit — peserta mengumpulkan jawaban teks (#45)'
       answer: 'Kurangkan 4 dari kedua sisi, lalu bagi dua sehingga x = 3.',
       submittedAt: new Date('2027-01-02T02:00:00Z'),
       updatedAt: new Date('2027-01-02T02:00:00Z'),
+      // Pengumpulan baru belum dinilai (#46): nilai/umpan balik kosong, bukan 0.
+      score: null,
+      feedback: null,
+      gradedAt: null,
+      gradedBy: null,
     });
   });
 
@@ -680,6 +719,86 @@ describe('AssignmentsService.updateMySubmission — ganti jawaban sebelum tengga
       service.updateMySubmission(TUGAS_ID, 'Jawaban baru.', SISWA, SEKARANG),
     ).rejects.toThrow('Belum ada pengumpulan untuk diubah.');
   });
+
+  it('revisi jawaban mengosongkan nilai yang sudah ada (#46)', async () => {
+    // Pengajar sudah menilai jawaban lama; peserta merevisi sebelum tenggat.
+    const { db, updateSet } = mockDb(
+      [tugasLinear],
+      TERDAFTAR,
+      [{ answer: pengumpulanSiswa.answer }],
+      [
+        {
+          submission: {
+            ...pengumpulanSiswa,
+            answer: 'Jawaban revisi.',
+            score: null,
+            feedback: null,
+            gradedAt: null,
+            gradedBy: null,
+          },
+          fullname: 'Ani',
+          email: 'ani@example.test',
+        },
+      ],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    const view = await service.updateMySubmission(
+      TUGAS_ID,
+      'Jawaban revisi.',
+      SISWA,
+      SEKARANG,
+    );
+
+    // Nilai lama menempel pada teks lama: revisi mengosongkan score, feedback,
+    // graded_at, dan graded_by supaya pengumpulan kembali ke antrean penilaian.
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        score: null,
+        feedback: null,
+        gradedAt: null,
+        gradedBy: null,
+      }),
+    );
+    expect(view).toMatchObject({
+      score: null,
+      feedback: null,
+      gradedAt: null,
+      gradedBy: null,
+    });
+  });
+
+  it('revisi dengan jawaban yang sama persis tidak menghapus nilai (#46)', async () => {
+    // Pengiriman ulang teks yang sama (mis. klik ganda) adalah no-op: nilai
+    // pengajar tidak boleh ikut hilang.
+    const { db, updateSet } = mockDb(
+      [tugasLinear],
+      TERDAFTAR,
+      [{ answer: pengumpulanSiswa.answer }],
+      [
+        {
+          submission: { ...pengumpulanSiswa, score: 88, feedback: 'Bagus.' },
+          fullname: 'Ani',
+          email: 'ani@example.test',
+        },
+      ],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    await service.updateMySubmission(
+      TUGAS_ID,
+      pengumpulanSiswa.answer,
+      SISWA,
+      SEKARANG,
+    );
+
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ answer: pengumpulanSiswa.answer }),
+    );
+    const set = updateSet.mock.calls[0][0] as Record<string, unknown>;
+    expect(set.score).toBeUndefined();
+    expect(set.gradedAt).toBeUndefined();
+  });
 });
 
 describe('AssignmentsService.getMySubmission — pengumpulan sendiri (#45)', () => {
@@ -744,6 +863,10 @@ describe('AssignmentsService.listSubmissions — pengajar melihat pengumpulan ke
         answer: 'Kurangkan 4 dari kedua sisi, lalu bagi dua sehingga x = 3.',
         submittedAt: new Date('2027-01-02T02:00:00Z'),
         updatedAt: new Date('2027-01-02T02:00:00Z'),
+        score: null,
+        feedback: null,
+        gradedAt: null,
+        gradedBy: null,
       },
     ]);
   });
@@ -817,5 +940,393 @@ describe('Kelas tanpa pengajar pada pembuatan tugas (#45)', () => {
     expect(insertValues).toHaveBeenCalledWith(
       expect.objectContaining({ createdBy: ADMIN_ID }),
     );
+  });
+});
+
+describe('aturan penilaian tugas (#46)', () => {
+  it('nilai: bilangan bulat 0–100 inklusif, nol sah, di luar rentang/pecahan/teks ditolak', () => {
+    expect(resolveGradeScore(0)).toBe(0);
+    expect(resolveGradeScore(87)).toBe(87);
+    expect(resolveGradeScore(100)).toBe(100);
+    for (const buruk of [-1, 101, 87.5, '87', null, undefined, NaN, Infinity]) {
+      expect(() => resolveGradeScore(buruk)).toThrow(GRADE_SCORE_MESSAGE);
+    }
+  });
+
+  it('umpan balik: teks di-trim, boleh kosong (jadi null), maksimal 2000 karakter', () => {
+    expect(resolveFeedback('  Perbaiki langkah kedua.  ')).toBe(
+      'Perbaiki langkah kedua.',
+    );
+    // Dinilai tanpa komentar: kuncinya ada, isinya kosong → tersimpan null.
+    expect(resolveFeedback('')).toBeNull();
+    expect(resolveFeedback('   ')).toBeNull();
+    expect(resolveFeedback('x'.repeat(2000))).toHaveLength(2000);
+    // Tidak dikirim atau bukan teks ditolak — `gradeSubmission` frontend
+    // menolak `typeof feedback !== 'string'`.
+    for (const buruk of ['x'.repeat(2001), undefined, null, 7]) {
+      expect(() => resolveFeedback(buruk)).toThrow(FEEDBACK_MESSAGE);
+    }
+  });
+
+  it('parseGradedFilter: "true"/"false" jadi boolean, kosong jadi null, lainnya 400', () => {
+    expect(parseGradedFilter('true')).toBe(true);
+    expect(parseGradedFilter('false')).toBe(false);
+    expect(parseGradedFilter(true)).toBe(true);
+    expect(parseGradedFilter(false)).toBe(false);
+    expect(parseGradedFilter(undefined)).toBeNull();
+    expect(parseGradedFilter(null)).toBeNull();
+    for (const buruk of ['ya', '1', '', 'TRUE!', 1]) {
+      expect(() => parseGradedFilter(buruk)).toThrow(GRADED_FILTER_MESSAGE);
+    }
+  });
+});
+
+describe('AssignmentsService.gradeSubmission — pengajar menilai pengumpulan (#46)', () => {
+  it('pengajar pemilik kelas menilai: nilai + umpan balik tersimpan, gradedAt/gradedBy dari sesi', async () => {
+    const { db, updateSet } = mockDb(
+      // requireAssignmentById → tugas ada.
+      [tugasLinear],
+      // requireTeacherOfAssignment → kelas milik pengajar ini.
+      [{ teacherId: GURU_ID }],
+      // requireSubmissionViewById → pengumpulan yang baru dinilai.
+      [pengumpulanDinilaiDenganNama],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    const view = await service.gradeSubmission(
+      TUGAS_ID,
+      PENGUMPULAN_ID,
+      {
+        score: 87,
+        feedback: '  Langkahnya benar; tuliskan alasan tiap langkah.  ',
+      },
+      GURU,
+      SEKARANG,
+    );
+
+    expect(updateSet).toHaveBeenCalledWith({
+      score: 87,
+      feedback: 'Langkahnya benar; tuliskan alasan tiap langkah.',
+      gradedAt: SEKARANG,
+      gradedBy: GURU_ID,
+      updatedAt: SEKARANG,
+    });
+    expect(view).toEqual({
+      id: PENGUMPULAN_ID,
+      assignmentId: TUGAS_ID,
+      studentId: SISWA_ID,
+      studentName: 'Ani',
+      studentEmail: 'ani@example.test',
+      answer: 'Kurangkan 4 dari kedua sisi, lalu bagi dua sehingga x = 3.',
+      submittedAt: new Date('2027-01-02T02:00:00Z'),
+      updatedAt: SEKARANG,
+      score: 87,
+      feedback: 'Langkahnya benar; tuliskan alasan tiap langkah.',
+      gradedAt: SEKARANG,
+      gradedBy: GURU_ID,
+    });
+  });
+
+  it('nilai 0 sah; umpan balik kosong tersimpan null', async () => {
+    const { db, updateSet } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [
+        {
+          submission: {
+            ...pengumpulanDinilai,
+            score: 0,
+            feedback: null,
+          },
+          fullname: 'Ani',
+          email: 'ani@example.test',
+        },
+      ],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    const view = await service.gradeSubmission(
+      TUGAS_ID,
+      PENGUMPULAN_ID,
+      { score: 0, feedback: '   ' },
+      GURU,
+      SEKARANG,
+    );
+
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ score: 0, feedback: null }),
+    );
+    expect(view).toMatchObject({ score: 0, feedback: null });
+  });
+
+  it('menilai ulang menimpa nilai lama dengan nilai, waktu, dan penilai yang baru', async () => {
+    const NANTI = new Date('2027-01-03T08:00:00Z');
+    const { db, updateSet } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [
+        {
+          submission: {
+            ...pengumpulanDinilai,
+            score: 95,
+            feedback: 'Sempurna setelah diperbaiki.',
+            gradedAt: NANTI,
+            updatedAt: NANTI,
+          },
+          fullname: 'Ani',
+          email: 'ani@example.test',
+        },
+      ],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    const view = await service.gradeSubmission(
+      TUGAS_ID,
+      PENGUMPULAN_ID,
+      { score: 95, feedback: 'Sempurna setelah diperbaiki.' },
+      GURU,
+      NANTI,
+    );
+
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        score: 95,
+        gradedAt: NANTI,
+        gradedBy: GURU_ID,
+      }),
+    );
+    expect(view).toMatchObject({
+      score: 95,
+      feedback: 'Sempurna setelah diperbaiki.',
+      gradedAt: NANTI,
+    });
+  });
+
+  it('nilai di luar 0–100 atau bukan bilangan bulat ditolak 400 tanpa UPDATE', async () => {
+    for (const score of [-1, 101, 87.5, '87', null, undefined]) {
+      const { db } = mockDb([tugasLinear], [{ teacherId: GURU_ID }]);
+      const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+      await expect(
+        service.gradeSubmission(
+          TUGAS_ID,
+          PENGUMPULAN_ID,
+          { score, feedback: 'Baik.' },
+          GURU,
+        ),
+      ).rejects.toThrow(GRADE_SCORE_MESSAGE);
+      expect(db.update).not.toHaveBeenCalled();
+    }
+
+    // Umpan balik tidak dikirim atau terlalu panjang juga ditolak tanpa UPDATE.
+    for (const feedback of [undefined, null, 7, 'x'.repeat(2001)]) {
+      const { db } = mockDb([tugasLinear], [{ teacherId: GURU_ID }]);
+      const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+      await expect(
+        service.gradeSubmission(
+          TUGAS_ID,
+          PENGUMPULAN_ID,
+          { score: 80, feedback },
+          GURU,
+        ),
+      ).rejects.toThrow(FEEDBACK_MESSAGE);
+      expect(db.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it('pengajar kelas lain 403, peserta 403, admin boleh; tugas tidak ada → 404', async () => {
+    // Pengajar kelas lain: bukan pemilik kelas tugas.
+    const { db: dbLain } = mockDb([tugasLinear], [{ teacherId: GURU_ID }]);
+    const serviceLain = new AssignmentsService(dbLain as unknown as DrizzleDB);
+    await expect(
+      serviceLain.gradeSubmission(
+        TUGAS_ID,
+        PENGUMPULAN_ID,
+        { score: 80, feedback: 'Baik.' },
+        GURU_LAIN,
+      ),
+    ).rejects.toThrow(
+      'Anda bukan pengajar kelas ini; pengumpulan tugas kelas lain tidak dapat menilai.',
+    );
+    expect(dbLain.update).not.toHaveBeenCalled();
+
+    // Peserta: ditolak sebelum kelasnya dibaca (rute `@Roles('teacher','admin')`).
+    const { db: dbSiswa } = mockDb([tugasLinear]);
+    const serviceSiswa = new AssignmentsService(
+      dbSiswa as unknown as DrizzleDB,
+    );
+    await expect(
+      serviceSiswa.gradeSubmission(
+        TUGAS_ID,
+        PENGUMPULAN_ID,
+        { score: 80, feedback: 'Baik.' },
+        SISWA,
+      ),
+    ).rejects.toThrow('Hanya pengajar kelas ini yang dapat menilai');
+    expect(dbSiswa.select).toHaveBeenCalledTimes(1);
+
+    // Admin: tidak perlu memeriksa kepemilikan kelas, dan tercatat sebagai penilai.
+    const { db: dbAdmin, updateSet } = mockDb(
+      [tugasLinear],
+      [pengumpulanDinilaiDenganNama],
+    );
+    const serviceAdmin = new AssignmentsService(
+      dbAdmin as unknown as DrizzleDB,
+    );
+    await expect(
+      serviceAdmin.gradeSubmission(
+        TUGAS_ID,
+        PENGUMPULAN_ID,
+        { score: 80, feedback: 'Baik.' },
+        ADMIN,
+      ),
+    ).resolves.toMatchObject({ id: PENGUMPULAN_ID });
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ gradedBy: ADMIN_ID }),
+    );
+    expect(dbAdmin.select).toHaveBeenCalledTimes(2);
+
+    // Tugas yang tidak ada → 404 sebelum aturan peran bicara.
+    const { db: dbKosong } = mockDb([]);
+    const serviceKosong = new AssignmentsService(
+      dbKosong as unknown as DrizzleDB,
+    );
+    await expect(
+      serviceKosong.gradeSubmission(
+        TUGAS_ID,
+        PENGUMPULAN_ID,
+        { score: 80, feedback: 'Baik.' },
+        GURU,
+      ),
+    ).rejects.toThrow(NotFoundException);
+    expect(dbKosong.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('pengumpulan yang tidak ada (atau milik tugas lain) → 404', async () => {
+    // UPDATE ... WHERE id = ? AND assignment_id = ? tidak mengembalikan baris:
+    // id pengumpulan tugas lain memang tidak ada di bawah tugas ini.
+    const { db: dbTanpaBaris, updateReturning } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+    );
+    updateReturning.mockResolvedValue([]);
+    const serviceKosong = new AssignmentsService(
+      dbTanpaBaris as unknown as DrizzleDB,
+    );
+
+    await expect(
+      serviceKosong.gradeSubmission(
+        TUGAS_ID,
+        PENGUMPULAN_ID,
+        { score: 80, feedback: 'Baik.' },
+        GURU,
+      ),
+    ).rejects.toThrow(
+      `Pengumpulan dengan ID ${PENGUMPULAN_ID} tidak ditemukan.`,
+    );
+  });
+});
+
+describe('AssignmentsService.listSubmissions dengan penyaring graded (#46)', () => {
+  it('graded=false hanya pengumpulan belum dinilai; graded=true hanya yang sudah; tanpa penyaring semuanya', async () => {
+    // Pembacaan database palsu tidak menjalankan `WHERE`, jadi yang diperiksa
+    // adalah **kondisi SQL** yang dibangun: `score is null` / `is not null`.
+    const belumDinilai = {
+      submission: pengumpulanSiswa,
+      fullname: 'Ani',
+      email: 'ani@example.test',
+    };
+    const sudahDinilai = pengumpulanDinilaiDenganNama;
+
+    const { db: dbBelum, whereCalls: whereBelum } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [belumDinilai],
+    );
+    const serviceBelum = new AssignmentsService(
+      dbBelum as unknown as DrizzleDB,
+    );
+    const belum = await serviceBelum.listSubmissions(TUGAS_ID, GURU, 'false');
+    expect(belum).toEqual([
+      expect.objectContaining({ id: PENGUMPULAN_ID, score: null }),
+    ]);
+
+    const { db: dbSudah, whereCalls: whereSudah } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [sudahDinilai],
+    );
+    const serviceSudah = new AssignmentsService(
+      dbSudah as unknown as DrizzleDB,
+    );
+    const sudah = await serviceSudah.listSubmissions(TUGAS_ID, GURU, 'true');
+    expect(sudah).toEqual([
+      expect.objectContaining({
+        id: PENGUMPULAN_ID,
+        score: 87,
+        feedback: 'Langkahnya benar; tuliskan alasan tiap langkah.',
+        gradedBy: GURU_ID,
+      }),
+    ]);
+
+    // Tanpa penyaring (undefined) → semua pengumpulan tugas.
+    const { db: dbSemua, whereCalls: whereSemua } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [belumDinilai, sudahDinilai],
+    );
+    const serviceSemua = new AssignmentsService(
+      dbSemua as unknown as DrizzleDB,
+    );
+    expect(await serviceSemua.listSubmissions(TUGAS_ID, GURU)).toHaveLength(2);
+
+    // Kondisi SQL yang sebenarnya dikirim ke Postgres: `graded=false` →
+    // `score is null`, `graded=true` → `score is not null`, tanpa penyaring →
+    // hanya saring tugas.
+    const dialect = new PgDialect();
+    const sqlOf = (calls: unknown[]) =>
+      dialect.sqlToQuery(calls[calls.length - 1] as never).sql;
+    expect(sqlOf(whereBelum)).toContain('"score" is null');
+    expect(sqlOf(whereBelum)).not.toContain('is not null');
+    expect(sqlOf(whereSudah)).toContain('"score" is not null');
+    expect(sqlOf(whereSemua)).not.toContain('"score"');
+  });
+
+  it('graded bukan "true"/"false" ditolak 400', async () => {
+    const { db } = mockDb(
+      [tugasLinear],
+      [{ teacherId: GURU_ID }],
+      [pengumpulanDenganNama],
+    );
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    await expect(service.listSubmissions(TUGAS_ID, GURU, 'ya')).rejects.toThrow(
+      GRADED_FILTER_MESSAGE,
+    );
+  });
+});
+
+describe('AssignmentsService.getMySubmission — siswa melihat nilai & umpan balik (#46)', () => {
+  it('pengumpulan yang sudah dinilai mengembalikan score, feedback, gradedAt, gradedBy', async () => {
+    const { db } = mockDb([tugasLinear], TERDAFTAR, [
+      pengumpulanDinilaiDenganNama,
+    ]);
+    const service = new AssignmentsService(db as unknown as DrizzleDB);
+
+    await expect(service.getMySubmission(TUGAS_ID, SISWA)).resolves.toEqual({
+      id: PENGUMPULAN_ID,
+      assignmentId: TUGAS_ID,
+      studentId: SISWA_ID,
+      studentName: 'Ani',
+      studentEmail: 'ani@example.test',
+      answer: 'Kurangkan 4 dari kedua sisi, lalu bagi dua sehingga x = 3.',
+      submittedAt: new Date('2027-01-02T02:00:00Z'),
+      updatedAt: SEKARANG,
+      score: 87,
+      feedback: 'Langkahnya benar; tuliskan alasan tiap langkah.',
+      gradedAt: SEKARANG,
+      gradedBy: GURU_ID,
+    });
   });
 });
