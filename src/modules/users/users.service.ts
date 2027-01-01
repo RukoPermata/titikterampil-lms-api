@@ -4,6 +4,7 @@ import { DRIZZLE_DB } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/database.module';
 import {
   essaySubmissionsTable,
+  transactionsTable,
   tryoutsTable,
   usersTable,
 } from '../../database/schema';
@@ -28,7 +29,28 @@ export class UsersService {
   /**
    * Menyusun ringkasan eksekutif Dashboard Admin (Layar 22).
    * Kontrak keluaran mengikuti pemeriksaan pada klien admin frontend.
-   * @returns {Promise<Object>} Ringkasan berstatus success dengan dua belas angka.
+   *
+   * Semua angka dihitung dari database (tidak ada nol yang ditulis tangan);
+   * sumber tiap angka:
+   * - `totalUsers`/`totalStudents`/`totalTeachers`/`totalAdmins`/`activeMembers`
+   *   dari `users` (peran `student`/`teacher`/`admin`, member = peserta
+   *   berstatus `isMember`).
+   * - `totalPackages`/`publishedPackages`/`unclassifiedPackages` dari `tryouts`
+   *   (`Terbit`, atau status masih kosong).
+   * - `pendingEssays` dari `essay_submissions` berstatus selain `Selesai`.
+   * - `estimatedRevenue` = jumlah `transactions.amount` yang berstatus
+   *   `Berhasil` saja (#41): uang yang belum dikonfirmasi bukan pendapatan.
+   *   Tanpa transaksi `Berhasil` hasilnya nol sungguhan, bukan angka palsu.
+   * - `pendingTransactions` = banyak transaksi berstatus `Menunggu` (menunggu
+   *   konfirmasi admin; `Gagal`/`Kedaluwarsa` tidak ikut dihitung).
+   *
+   * Agregasi `sum()` mengembalikan bigint yang oleh driver pg dibaca sebagai
+   * string, jadi `estimatedRevenue` di-cast `::bigint` lalu diubah `Number()`
+   * di sini (bukan `::int`: jumlah rupiah bisa melewati batas int4 2,1 miliar
+   * dan `integer out of range` akan menjatuhkan seluruh dashboard). Hitungan
+   * lain cukup `::int`; `coalesce(..., 0)` supaya himpunan kosong tidak
+   * menghasilkan null.
+   * @returns {Promise<Object>} Ringkasan berstatus success dengan sebelas angka.
    */
   async getAdminSummary() {
     const [userStats] = await this.db
@@ -55,6 +77,13 @@ export class UsersService {
       })
       .from(essaySubmissionsTable);
 
+    const [transactionStats] = await this.db
+      .select({
+        estimatedRevenue: sql<string>`coalesce(sum(${transactionsTable.amount}) filter (where ${transactionsTable.status} = 'Berhasil'), 0)::bigint`,
+        pendingTransactions: sql<number>`count(*) filter (where ${transactionsTable.status} = 'Menunggu')::int`,
+      })
+      .from(transactionsTable);
+
     return {
       status: 'success',
       data: {
@@ -66,8 +95,8 @@ export class UsersService {
         totalPackages: packageStats?.totalPackages ?? 0,
         publishedPackages: packageStats?.publishedPackages ?? 0,
         unclassifiedPackages: packageStats?.unclassifiedPackages ?? 0,
-        estimatedRevenue: 0,
-        pendingTransactions: 0,
+        estimatedRevenue: Number(transactionStats?.estimatedRevenue ?? 0),
+        pendingTransactions: transactionStats?.pendingTransactions ?? 0,
         pendingEssays: essayStats?.pendingEssays ?? 0,
       },
     };
