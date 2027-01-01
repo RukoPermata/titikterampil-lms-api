@@ -11,7 +11,7 @@ Prefix: `/api/cbt`. Jalankan `npm run db:migrate` dari `api/` untuk menambah tab
 | `PUT /attempts/:id/answers/:number` | `{ "revision": 0, "value": 1 }`; nomor soal mulai dari 1, indeks opsi mulai dari 0. `null` menghapus jawaban |
 | `POST /attempts/:id/next` | `{ "revision": 1 }`; mulai subtes berikutnya setelah subtes manual terkunci |
 | `POST /attempts/:id/submit` | `{ "revision": 2 }`; mengulang pengumpulan tidak membuat nilai baru |
-| `GET /tryouts/:id/leaderboard` | Satu nilai final terbaik per peserta pada paket dan jenjang pemanggil; tanpa identitas pribadi |
+| `GET /tryouts/:id/leaderboard` | Satu nilai final terbaik per peserta pada paket dan jenjang pemanggil, seri dipecah waktu pengumpulan terbaik paling awal (ADR-0003); tanpa identitas pribadi |
 
 Setiap mutasi mengembalikan revisi terbaru. Pada `409` baca ulang percobaan; jangan kirim ulang jawaban lama tanpa konfirmasi. Batas waktu dihitung di server, termasuk saat offline. Percobaan kedaluwarsa diselesaikan dari waktu akhir semula saat berikutnya dibaca (termasuk dari riwayat/leaderboard). Pada mode per subtes, perpindahan dini tidak tersedia; pada perpindahan otomatis waktu subtes berikutnya dihitung dari batas sebelumnya. Pada mode paket semua soal terbuka hingga batas paket.
 
@@ -34,7 +34,13 @@ Bank soal, mesin ujian (`exam.ts`) dan frontend memakai satu kosakata yang sama 
 
 `cbt_attempts.exam` menyimpan snapshot jsonb yang dibaca ulang saat menjawab, mengumpulkan dan menilai. Belum ada data produksi (ADR-0001), jadi belum ada snapshot yang perlu dimigrasi; snapshot yang terlanjur dibuat dengan nama tipe lama (`single_choice`, `short_answer`) tidak dikenali lagi oleh `validateExam`/`result` dan attempt-nya harus dimulai ulang, bukan diterjemahkan — menerjemahkannya di jalur baca sama dengan menghidupkan lagi adapter yang dihapus.
 
-Soal objektif memakai kecocokan penuh, nilai berbobot skala 0–100. Nilai sementara tidak masuk leaderboard. Modul penilaian dapat memanggil `CbtService.recordEssayScore` setelah mengotorisasi pengajar; CBT menghitung ulang nilai final. Tidak ada endpoint siswa untuk menetapkan nilai. Aturan v1 yang berlaku sekarang: `multiple_select` kecocokan penuh (tanpa nilai parsial) dan tanpa penalti jawaban salah. Identitas dan peringkat seri papan peringkat masih menunggu keputusan PRD O-10 (#38).
+Soal objektif memakai kecocokan penuh, nilai berbobot skala 0–100. Nilai sementara tidak masuk leaderboard. Modul penilaian dapat memanggil `CbtService.recordEssayScore` setelah mengotorisasi pengajar; CBT menghitung ulang nilai final. Tidak ada endpoint siswa untuk menetapkan nilai. Aturan penilaian v1 yang berlaku sekarang dicatat di [ADR-0003](../../../docs/adr/0003-scoring-v1.md) (#38):
+
+- **`multiple_select` all-or-nothing** — semua kunci dipilih tanpa pilihan berlebih baru dapat bobot penuh; kurang atau lebih satu pilihan pun bernilai 0, tanpa nilai parsial.
+- **Tanpa penalti** — jawaban salah dan soal kosong bernilai 0 dan tidak mengurangi poin soal lain; nilai minimum 0.
+- **Seri papan peringkat** — nilai terbaik sama dipecah oleh waktu pengumpulan percobaan bernilai terbaik yang paling awal; bila waktu itu juga sama, oleh `studentId` supaya urutan selalu deterministik. Klien memberi peringkat mengikuti urutan baris `GET /tryouts/:id/leaderboard` (bentuk baris tetap `score` dan `isSelf`).
+
+Aturan ini sengaja sederhana dan dapat direvisi: PRD tidak memutuskan nilai parsial dan penalti (O-10), jadi v1 memilih aturan paling mudah dipertanggungjawabkan. Perubahan aturan menggantikan ADR-0003 dan menyesuaikan `result()`/`rankLeaderboard` beserta tesnya.
 
 ## Antrean penilaian esai
 

@@ -16,6 +16,7 @@ import {
   isNull,
   lte,
   max,
+  min,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -142,6 +143,25 @@ function view(row: Attempt) {
       ];
     }),
   };
+}
+
+/**
+ * Urutan papan peringkat versi 1 (ADR-0003): nilai final terbaik menurun,
+ * seri dipecah oleh waktu pengumpulan percobaan bernilai terbaik yang paling
+ * awal, lalu `studentId` supaya urutan selalu deterministik bila nilainya dan
+ * waktunya sama persis. Peringkat di klien mengikuti urutan baris ini.
+ */
+export function rankLeaderboard<
+  T extends { score: number | null; bestAt: Date | null; studentId: string },
+>(rows: T[]) {
+  const time = (at: Date | null) => (at ? at.getTime() : Infinity);
+  const score = (value: number | null) => (value === null ? -Infinity : value);
+  return [...rows].sort(
+    (a, b) =>
+      score(b.score) - score(a.score) ||
+      time(a.bestAt) - time(b.bestAt) ||
+      a.studentId.localeCompare(b.studentId),
+  );
 }
 
 @Injectable()
@@ -420,15 +440,44 @@ export class CbtService {
         eq(attempts.level, student.level),
       )!;
       await this.settleDue(tx, scope);
-      return tx
+      // Nilai terbaik per peserta; `bestAt` waktu pengumpulan paling awal di
+      // antara percobaan yang nilainya sama dengan nilai terbaik peserta itu
+      // (subquery berkorelasi, jadi tidak perlu klausa FILTER yang tidak
+      // disediakan drizzle). Tanpa filter itu `min(submitted_at)` akan ikut
+      // menghitung percobaan bernilai rendah. Invarian yang membuat `min`
+      // benar: `final_score` hanya terisi pada percobaan yang sudah
+      // dikumpulkan (`finish`/`settle`/`recordEssayScore`), jadi `submitted_at`
+      // selalu terisi saat `final_score` tidak null.
+      const bestAt = min(attempts.submittedAt);
+      const rows = await tx
         .select({
           score: max(attempts.finalScore),
+          bestAt,
           isSelf: sql<boolean>`${attempts.studentId} = ${student.id}`,
+          studentId: attempts.studentId,
         })
         .from(attempts)
-        .where(and(scope, isNotNull(attempts.finalScore)))
+        .where(
+          and(
+            scope,
+            isNotNull(attempts.finalScore),
+            // Subquery berkorelasi: nilai terbaik peserta itu pada paket dan
+            // jenjang yang sama. `b` = baris pembanding percobaan lain.
+            sql`${attempts.finalScore} = (select max(b.final_score) from ${attempts} as b where b.student_id = ${attempts.studentId} and b.tryout_id = ${attempts.tryoutId} and b.level = ${attempts.level} and b.final_score is not null)`,
+          ),
+        )
         .groupBy(attempts.studentId)
-        .orderBy(desc(max(attempts.finalScore)), attempts.studentId);
+        // Urutan SQL mengikuti aturan seri yang sama (ADR-0003); `rankLeaderboard`
+        // di bawah menjaga urutan itu terhadap sisa nilai seri yang sama.
+        .orderBy(
+          desc(max(attempts.finalScore)),
+          min(attempts.submittedAt),
+          attempts.studentId,
+        );
+      return rankLeaderboard(rows).map(({ score, isSelf }) => ({
+        score,
+        isSelf,
+      }));
     });
   }
 }

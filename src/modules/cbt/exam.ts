@@ -126,6 +126,11 @@ export function questions(exam: Exam) {
  * Skala 0–100 dengan nilai penuh per soal; soal pilihan majemuk memakai
  * kecocokan penuh (semua kunci dipilih, tanpa pilihan berlebih) dan tanpa
  * nilai minus. Esai yang belum dinilai menahan nilai akhir (`pending`).
+ *
+ * Ini aturan penilaian v1 yang tercatat di ADR-0003: `multiple_select` tanpa
+ * nilai parsial, jawaban salah tidak mengurangi poin soal lain, dan seri papan
+ * peringkat dipecah oleh waktu pengumpulan terbaik paling awal
+ * (`rankLeaderboard` di `cbt.service.ts`).
  */
 export function result(
   exam: Exam,
