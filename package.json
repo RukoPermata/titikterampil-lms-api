@@ -70,9 +70,6 @@
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
-    "transformIgnorePatterns": [
-      "node_modules/(?!(@nestjs/mapped-types)/)"
-    ],
     "moduleNameMapper": {
       "^@nestjs/mapped-types$": "<rootDir>/../test-support/mapped-types.cjs"
     },

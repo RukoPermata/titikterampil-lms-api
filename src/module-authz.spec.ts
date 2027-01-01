@@ -124,6 +124,7 @@ async function createApp(
   return { app, baseUrl };
 }
 
+const VOUCHER_ID = '11111111-1111-4111-8111-111111111111';
 // Token mentah dikirim lewat cookie; middleware mencari hash SHA-256-nya di database.
 const ANONYMOUS = { hash: 'h-anonim' };
 const STUDENT = { hash: 'h-student', role: 'student' };
@@ -140,7 +141,7 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
             hashSessionToken(who.hash),
             {
               sessionId: 's-1',
-              id: '11111111-1111-4111-8111-111111111111',
+              id: VOUCHER_ID,
               fullname: 'Pengguna',
               email: 'u@example.test',
               whatsapp: null,
@@ -233,36 +234,59 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
   });
 
   it('admin tetap boleh menulis paket, soal, dan voucher', async () => {
-    const removed = { id: 1 };
+    const tryoutsRemove = jest
+      .fn()
+      .mockResolvedValue({ message: 'ok', data: { id: 1 } });
+    const questionsRemove = jest
+      .fn()
+      .mockResolvedValue({ message: 'ok', data: { id: 1 } });
+    const vouchersRemove = jest
+      .fn()
+      .mockResolvedValue({ message: 'ok', data: { id: VOUCHER_ID } });
     const created = await createApp(sessionFor(ADMIN), {
-      tryouts: {
-        remove: jest.fn().mockResolvedValue({ message: 'ok', data: removed }),
-      },
-      questions: {
-        remove: jest.fn().mockResolvedValue({ message: 'ok', data: removed }),
-      },
-      vouchers: {
-        remove: jest
-          .fn()
-          .mockResolvedValue({
-            message: 'ok',
-            data: { id: '11111111-1111-4111-8111-111111111111' },
-          }),
-      },
+      tryouts: { remove: tryoutsRemove },
+      questions: { remove: questionsRemove },
+      vouchers: { remove: vouchersRemove },
     });
     app = created.app;
     baseUrl = created.baseUrl;
-    for (const path of [
-      '/api/tryouts/1',
-      '/api/questions/1',
-      '/api/vouchers/11111111-1111-4111-8111-111111111111',
-    ]) {
+    const deletes: Array<[string, jest.Mock, number | string]> = [
+      ['/api/tryouts/1', tryoutsRemove, 1],
+      ['/api/questions/1', questionsRemove, 1],
+      [`/api/vouchers/${VOUCHER_ID}`, vouchersRemove, VOUCHER_ID],
+    ];
+    for (const [path] of deletes) {
       const response = await fetch(`${baseUrl}${path}`, {
         method: 'DELETE',
         headers: headers(ADMIN),
       });
       expect([path, response.status]).toEqual([path, 200]);
     }
+    expect(tryoutsRemove).toHaveBeenCalledWith(1);
+    expect(questionsRemove).toHaveBeenCalledWith(1);
+    expect(vouchersRemove).toHaveBeenCalledWith(VOUCHER_ID);
+  });
+
+  it('admin boleh memperbarui sebagian soal dengan DTO turunan PartialType', async () => {
+    const update = jest.fn().mockResolvedValue({ id: 1, type: 'essay' });
+    const created = await createApp(sessionFor(ADMIN), {
+      questions: { update },
+    });
+    app = created.app;
+    baseUrl = created.baseUrl;
+    const response = await fetch(`${baseUrl}/api/questions/1`, {
+      method: 'PATCH',
+      headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'essay' }),
+    });
+    expect(response.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(1, { type: 'essay' });
+    const invalid = await fetch(`${baseUrl}/api/questions/1`, {
+      method: 'PATCH',
+      headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'bukan_tipe' }),
+    });
+    expect(invalid.status).toBe(400);
   });
 
   it('peserta yang masuk boleh membaca paket dan soal, tetapi tidak boleh menghapus', async () => {
