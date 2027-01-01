@@ -1,0 +1,283 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { AddressInfo } from 'node:net';
+import {
+  AuthGuard,
+  hashSessionToken,
+  RolesGuard,
+  SessionAuthMiddleware,
+} from './common/auth';
+import { DRIZZLE_DB } from './database/database.constants';
+import { CbtController } from './modules/cbt/cbt.controller';
+import { CbtService } from './modules/cbt/cbt.service';
+import { GradingController } from './modules/grading/grading.controller';
+import { GradingService } from './modules/grading/grading.service';
+import { PaymentsController } from './modules/payments/payments.controller';
+import { PaymentsService } from './modules/payments/payments.service';
+import { VouchersController } from './modules/payments/vouchers.controller';
+import { VouchersService } from './modules/payments/vouchers.service';
+import { QuestionsController } from './modules/questions/questions.controller';
+import { QuestionsService } from './modules/questions/questions.service';
+import { TryoutsController } from './modules/tryouts/tryouts.controller';
+import { TryoutsService } from './modules/tryouts/tryouts.service';
+import { AdminSummaryController } from './modules/users/admin-summary.controller';
+import { UsersController } from './modules/users/users.controller';
+import { UsersService } from './modules/users/users.service';
+
+/**
+ * Membuat mock DrizzleDB minimum untuk middleware sesi: setiap query sesi mengembalikan
+ * baris yang cocok dengan hash token yang dicari (atau kosong bila token tidak dikenal).
+ */
+function fakeDb(rowsByHash: Map<string, Record<string, unknown>>) {
+  const findHash = (condition: unknown): string | null => {
+    const texts: string[] = [];
+    const seen = new Set<unknown>();
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) return node.forEach(walk);
+      for (const value of Object.values(node as Record<string, unknown>)) {
+        if (typeof value === 'string') texts.push(value);
+        else walk(value);
+      }
+    };
+    walk(condition);
+    const text = texts.join('|');
+    for (const hash of rowsByHash.keys()) {
+      if (text.includes(hash)) return hash;
+    }
+    return null;
+  };
+  return {
+    select() {
+      let found: Record<string, unknown> | undefined;
+      const builder = {
+        from: () => builder,
+        innerJoin: () => builder,
+        leftJoin: () => builder,
+        where: (condition: unknown) => {
+          const hash = findHash(condition);
+          found = hash ? rowsByHash.get(hash) : undefined;
+          return builder;
+        },
+        limit: () => Promise.resolve(found ? [found] : []),
+      };
+      return builder;
+    },
+  };
+}
+
+/**
+ * Membuat aplikasi Nest berisi seluruh controller modul, middleware sesi, dan guard seperti produksi.
+ * @param sessionByTokenHash - Peta hash token SHA-256 ke baris sesi+user yang dikembalikan mock DB.
+ */
+async function createApp(
+  sessionByTokenHash: Map<string, Record<string, unknown>>,
+  services: Partial<
+    Record<'tryouts' | 'questions' | 'vouchers' | 'users', unknown>
+  > = {},
+) {
+  const db = fakeDb(sessionByTokenHash);
+  const moduleRef = await Test.createTestingModule({
+    controllers: [
+      TryoutsController,
+      QuestionsController,
+      VouchersController,
+      PaymentsController,
+      AdminSummaryController,
+      UsersController,
+      CbtController,
+      GradingController,
+    ],
+    providers: [
+      { provide: DRIZZLE_DB, useValue: db },
+      { provide: TryoutsService, useValue: services.tryouts ?? {} },
+      { provide: QuestionsService, useValue: services.questions ?? {} },
+      { provide: VouchersService, useValue: services.vouchers ?? {} },
+      { provide: PaymentsService, useValue: { getModuleInfo: () => ({}) } },
+      {
+        provide: UsersService,
+        useValue: services.users ?? { getModuleInfo: () => ({}) },
+      },
+      { provide: CbtService, useValue: {} },
+      { provide: GradingService, useValue: {} },
+      AuthGuard,
+      RolesGuard,
+    ],
+  }).compile();
+
+  const app: INestApplication = moduleRef.createNestApplication();
+  app.setGlobalPrefix('api');
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
+  const middleware = new SessionAuthMiddleware(db as never);
+  app.use((req: never, res: never, next: () => void) =>
+    middleware.use(req, res, next),
+  );
+  await app.listen(0);
+  const baseUrl = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+  return { app, baseUrl };
+}
+
+// Token mentah dikirim lewat cookie; middleware mencari hash SHA-256-nya di database.
+const ANONYMOUS = { hash: 'h-anonim' };
+const STUDENT = { hash: 'h-student', role: 'student' };
+const TEACHER = { hash: 'h-teacher', role: 'teacher' };
+const ADMIN = { hash: 'h-admin', role: 'admin' };
+
+describe('Batas API — autentikasi dan otorisasi modul', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+  const sessionFor = (who: { hash: string; role?: string }) =>
+    who.role
+      ? new Map([
+          [
+            hashSessionToken(who.hash),
+            {
+              sessionId: 's-1',
+              id: '11111111-1111-4111-8111-111111111111',
+              fullname: 'Pengguna',
+              email: 'u@example.test',
+              whatsapp: null,
+              role: who.role,
+              authProvider: 'local',
+              isMember: false,
+              onboardingCompleted: true,
+              level: 'SMA',
+              grade: '12',
+              stream: null,
+              readiness: null,
+              studyTargets: [],
+            },
+          ],
+        ])
+      : new Map();
+
+  async function boot(
+    who: { hash: string; role?: string },
+    services: Partial<
+      Record<'tryouts' | 'questions' | 'vouchers' | 'users', unknown>
+    > = {},
+  ) {
+    const created = await createApp(sessionFor(who), services);
+    app = created.app;
+    baseUrl = created.baseUrl;
+  }
+
+  afterEach(async () => {
+    await app?.close();
+  });
+
+  const headers = (who: { hash: string }) => ({
+    cookie: `tt_session=${who.hash}`,
+  });
+
+  it('menolak penelepon anonim pada endpoint penghapus konten dan tanpa cookie sesi', async () => {
+    await boot(ANONYMOUS);
+    const attempts: Array<[string, string]> = [
+      ['DELETE', '/api/tryouts/1'],
+      ['POST', '/api/tryouts'],
+      ['DELETE', '/api/questions/1'],
+      ['POST', '/api/questions'],
+      ['DELETE', '/api/questions/subtests/1/2'],
+      ['DELETE', '/api/vouchers/11111111-1111-4111-8111-111111111111'],
+      ['POST', '/api/vouchers'],
+      ['GET', '/api/admin/summary'],
+    ];
+    for (const [method, path] of attempts) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+  });
+
+  it('menolak pengajar yang menulis ke paket tryout dan bank soal', async () => {
+    await boot(TEACHER);
+    const writes: Array<[string, string]> = [
+      ['POST', '/api/tryouts'],
+      ['PATCH', '/api/tryouts/1'],
+      ['PATCH', '/api/tryouts/1/publish'],
+      ['DELETE', '/api/tryouts/1'],
+      ['POST', '/api/tryouts/1/subtests'],
+      ['DELETE', '/api/tryouts/1/subtests/2'],
+      ['POST', '/api/questions'],
+      ['PATCH', '/api/questions/1'],
+      ['DELETE', '/api/questions/1'],
+      ['POST', '/api/questions/subtests/1'],
+    ];
+    for (const [method, path] of writes) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: headers(TEACHER),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 403]);
+    }
+  });
+
+  it('menolak peserta pada manajemen voucher, pengguna, dan ringkasan admin', async () => {
+    await boot(STUDENT);
+    for (const path of [
+      '/api/admin/summary',
+      '/api/users/status',
+      '/api/payments/status',
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: headers(STUDENT),
+      });
+      expect([path, response.status]).toEqual([path, 403]);
+    }
+  });
+
+  it('admin tetap boleh menulis paket, soal, dan voucher', async () => {
+    const removed = { id: 1 };
+    const created = await createApp(sessionFor(ADMIN), {
+      tryouts: {
+        remove: jest.fn().mockResolvedValue({ message: 'ok', data: removed }),
+      },
+      questions: {
+        remove: jest.fn().mockResolvedValue({ message: 'ok', data: removed }),
+      },
+      vouchers: {
+        remove: jest
+          .fn()
+          .mockResolvedValue({
+            message: 'ok',
+            data: { id: '11111111-1111-4111-8111-111111111111' },
+          }),
+      },
+    });
+    app = created.app;
+    baseUrl = created.baseUrl;
+    for (const path of [
+      '/api/tryouts/1',
+      '/api/questions/1',
+      '/api/vouchers/11111111-1111-4111-8111-111111111111',
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: 'DELETE',
+        headers: headers(ADMIN),
+      });
+      expect([path, response.status]).toEqual([path, 200]);
+    }
+  });
+
+  it('peserta yang masuk boleh membaca paket dan soal, tetapi tidak boleh menghapus', async () => {
+    await boot(STUDENT, {
+      tryouts: { findAll: jest.fn().mockResolvedValue([]) },
+    });
+    const read = await fetch(`${baseUrl}/api/tryouts`, {
+      headers: headers(STUDENT),
+    });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual([]);
+    const write = await fetch(`${baseUrl}/api/tryouts/1`, {
+      method: 'DELETE',
+      headers: headers(STUDENT),
+    });
+    expect(write.status).toBe(403);
+  });
+});

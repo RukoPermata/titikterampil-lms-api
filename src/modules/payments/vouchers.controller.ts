@@ -8,12 +8,16 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
+import { AuthGuard, Roles, RolesGuard } from '../../common/auth';
 import { CreateVoucherDto } from './dto/create-voucher.dto';
 import { UpdateVoucherDto } from './dto/update-voucher.dto';
 import { VouchersService } from './vouchers.service';
 
 @Controller('vouchers')
+@UseGuards(AuthGuard, RolesGuard)
+@Roles('admin')
 export class VouchersController {
   constructor(private readonly vouchersService: VouchersService) {}
 

@@ -1,7 +1,10 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, UseGuards } from '@nestjs/common';
+import { AuthGuard, Roles, RolesGuard } from '../../common/auth';
 import { PaymentsService } from './payments.service';
 
 @Controller('payments')
+@UseGuards(AuthGuard, RolesGuard)
+@Roles('admin')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 

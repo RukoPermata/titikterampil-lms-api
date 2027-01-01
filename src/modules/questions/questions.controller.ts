@@ -8,13 +8,16 @@ import {
   Body,
   Param,
   ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
+import { AuthGuard, Roles, RolesGuard } from '../../common/auth';
 
 import { QuestionsService } from './questions.service';
 import { CreateQuestionDto } from './dto/create-question.dto';
 import { UpdateQuestionDto } from './dto/update-question.dto';
 
 @Controller('questions')
+@UseGuards(AuthGuard, RolesGuard)
 export class QuestionsController {
   constructor(
     private readonly questionsService: QuestionsService,
@@ -35,6 +38,7 @@ export class QuestionsController {
   }
 
   // Menambahkan soal ke subtes
+  @Roles('admin')
   @Post('subtests/:subtestId')
   addToSubtest(
     @Param('subtestId', ParseIntPipe) subtestId: number,
@@ -47,6 +51,7 @@ export class QuestionsController {
   }
 
   // Melepas soal dari subtes
+  @Roles('admin')
   @Delete('subtests/:subtestId/:questionId')
   removeFromSubtest(
     @Param('subtestId', ParseIntPipe) subtestId: number,
@@ -71,12 +76,14 @@ export class QuestionsController {
   }
 
   // Menambahkan soal
+  @Roles('admin')
   @Post()
   create(@Body() dto: CreateQuestionDto) {
     return this.questionsService.create(dto);
   }
 
   // Memperbarui soal
+  @Roles('admin')
   @Patch(':id')
   update(
     @Param('id', ParseIntPipe) id: number,
@@ -86,6 +93,7 @@ export class QuestionsController {
   }
 
   // Menghapus soal
+  @Roles('admin')
   @Delete(':id')
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.questionsService.remove(id);
