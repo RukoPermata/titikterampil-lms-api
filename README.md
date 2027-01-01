@@ -66,7 +66,8 @@ src/
     ├── cbt/                 # Fauzan — Engine CBT, timer server, skor, leaderboard
     ├── payments/            # Fityah — Midtrans Snap, webhook, voucher, transaksi
     ├── grading/             # Hilmy — Penilaian esai manual & member oleh pengajar
-    └── classes/             # Kelas: CRUD admin, penugasan pengajar, keanggotaan peserta (#42, #43)
+    ├── classes/             # Kelas: CRUD admin, penugasan pengajar, keanggotaan peserta (#42, #43)
+    └── materials/           # Materi kelas: teks, tautan dokumen, tautan video — sub-rute /api/classes/:id/materials (#44)
 test-support/
 └── mapped-types.cjs         # Shim @nestjs/mapped-types (ESM-only) untuk Jest; lihat package.json moduleNameMapper
 ```

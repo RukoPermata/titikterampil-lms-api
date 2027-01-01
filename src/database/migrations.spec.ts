@@ -44,6 +44,7 @@ const APPLICATION_TABLES = [
   'question_subtests',
   'classes',
   'class_enrollments',
+  'class_materials',
 ];
 
 /** Tipe enum yang harus ada setelah baseline diterapkan. */
@@ -54,7 +55,11 @@ const ENUM_TYPES = [
   'grade',
   'grading_status',
   'transaction_status',
+  'material_type',
 ];
+
+/** Jenis materi baku, sama dengan enum `material_type` dan aksi `saveMaterial` frontend (#44). */
+const MATERIAL_TYPE_VALUES = ['text', 'document', 'video'];
 
 /** Status transaksi baku, sama dengan enum `transaction_status` dan mock frontend (#39). */
 const TRANSACTION_STATUS_VALUES = [
@@ -224,5 +229,47 @@ describe('Migrasi baseline database', () => {
     expect(sql).toContain(
       'ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_enrolled_by_users_id_fkey" FOREIGN KEY ("enrolled_by") REFERENCES "users"("id") ON DELETE SET NULL;',
     );
+  });
+
+  it('tabel class_materials menyimpan jenis, isi/tautan, dan urutan materi kelas (#44)', () => {
+    const materials = sql.match(
+      /CREATE TABLE "class_materials" \(([\s\S]*?)\n\);/,
+    )?.[1];
+    expect(materials).toBeDefined();
+    // Materi selalu milik satu kelas dan selalu dijaga judul + jenisnya.
+    expect(materials).toMatch(/"class_id" uuid NOT NULL/);
+    expect(materials).toContain('"title" varchar(255) NOT NULL');
+    expect(materials).toContain('"type" "material_type" NOT NULL');
+    // Isi teks dan tautan boleh kosong — pasangan jenis ↔ isi dijaga layanan,
+    // bukan CHECK constraint (tidak ada tabel lain yang memakai CHECK).
+    expect(materials).toMatch(/"content" text,/);
+    expect(materials).toMatch(/"url" text,/);
+    // Urutan tampil: bilangan bulat, default 0 (paling atas).
+    expect(materials).toContain('"position" integer DEFAULT 0 NOT NULL');
+    expect(materials).toContain('"created_at" timestamp with time zone');
+    expect(materials).toContain('"updated_at" timestamp with time zone');
+    // "Materi satu kelas, terurut" dilayani indeks gabungan ini.
+    expect(sql).toContain(
+      'CREATE INDEX "class_materials_class_position" ON "class_materials" ("class_id","position");',
+    );
+    // Menghapus kelas menghapus materinya; menghapus akun pencatat hanya
+    // mengosongkan kolomnya.
+    expect(sql).toContain(
+      'ALTER TABLE "class_materials" ADD CONSTRAINT "class_materials_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "class_materials" ADD CONSTRAINT "class_materials_created_by_users_id_fkey" FOREIGN KEY ("created_by") REFERENCES "users"("id") ON DELETE SET NULL;',
+    );
+  });
+
+  it('enum material_type memuat teks, dokumen, dan tautan video (#44)', () => {
+    const enumDefinition = sql.match(
+      /CREATE TYPE "material_type" AS ENUM\(([^)]*)\);/,
+    )?.[1];
+    expect(enumDefinition).toBeDefined();
+    const values = [...(enumDefinition ?? '').matchAll(/'([^']*)'/g)].map(
+      (match) => match[1],
+    );
+    expect(values).toEqual(MATERIAL_TYPE_VALUES);
   });
 });

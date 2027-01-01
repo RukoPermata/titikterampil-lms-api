@@ -4,6 +4,7 @@ CREATE TYPE "education_level" AS ENUM('SD', 'SMP', 'SMA', 'Umum');--> statement-
 CREATE TYPE "grade" AS ENUM('4', '5', '6', '7', '8', '9', '10', '11', '12', 'Gap Year', 'Umum');--> statement-breakpoint
 CREATE TYPE "grading_status" AS ENUM('Perlu Dinilai', 'Selesai');--> statement-breakpoint
 CREATE TYPE "transaction_status" AS ENUM('Menunggu', 'Berhasil', 'Gagal', 'Kedaluwarsa');--> statement-breakpoint
+CREATE TYPE "material_type" AS ENUM('text', 'document', 'video');--> statement-breakpoint
 CREATE TABLE "users" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"fullname" varchar(255) NOT NULL,
@@ -185,6 +186,19 @@ CREATE TABLE "class_enrollments" (
 	"enrolled_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "class_materials" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+	"class_id" uuid NOT NULL,
+	"title" varchar(255) NOT NULL,
+	"type" "material_type" NOT NULL,
+	"content" text,
+	"url" text,
+	"position" integer DEFAULT 0 NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE INDEX "auth_otp_challenges_user_id_idx" ON "auth_otp_challenges" ("user_id");--> statement-breakpoint
 CREATE INDEX "sessions_user_id_idx" ON "sessions" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "cbt_active_student_tryout" ON "cbt_attempts" ("student_id","tryout_id") WHERE "submitted_at" is null;--> statement-breakpoint
@@ -196,6 +210,7 @@ CREATE INDEX "classes_level" ON "classes" ("level");--> statement-breakpoint
 CREATE INDEX "classes_teacher_id" ON "classes" ("teacher_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "class_enrollments_class_student_unique" ON "class_enrollments" ("class_id","student_id");--> statement-breakpoint
 CREATE INDEX "class_enrollments_student_id" ON "class_enrollments" ("student_id");--> statement-breakpoint
+CREATE INDEX "class_materials_class_position" ON "class_materials" ("class_id","position");--> statement-breakpoint
 ALTER TABLE "student_profiles" ADD CONSTRAINT "student_profiles_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "auth_otp_challenges" ADD CONSTRAINT "auth_otp_challenges_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "sessions" ADD CONSTRAINT "sessions_user_id_users_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
@@ -211,4 +226,6 @@ ALTER TABLE "question_subtests" ADD CONSTRAINT "question_subtests_subtest_id_try
 ALTER TABLE "classes" ADD CONSTRAINT "classes_teacher_id_users_id_fkey" FOREIGN KEY ("teacher_id") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_student_id_users_id_fkey" FOREIGN KEY ("student_id") REFERENCES "users"("id") ON DELETE CASCADE;--> statement-breakpoint
-ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_enrolled_by_users_id_fkey" FOREIGN KEY ("enrolled_by") REFERENCES "users"("id") ON DELETE SET NULL;
+ALTER TABLE "class_enrollments" ADD CONSTRAINT "class_enrollments_enrolled_by_users_id_fkey" FOREIGN KEY ("enrolled_by") REFERENCES "users"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "class_materials" ADD CONSTRAINT "class_materials_class_id_classes_id_fkey" FOREIGN KEY ("class_id") REFERENCES "classes"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "class_materials" ADD CONSTRAINT "class_materials_created_by_users_id_fkey" FOREIGN KEY ("created_by") REFERENCES "users"("id") ON DELETE SET NULL;

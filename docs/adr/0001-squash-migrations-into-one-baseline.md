@@ -94,6 +94,21 @@ the `student_id` index and the two cascading foreign keys. The "thirteen
 tables" wording above describes the state before #43. See ADR-0004 for the
 enrollment decision itself.
 
+**Update (2027-01-02, #44).** The baseline was regenerated once more by the
+materials seam (#44): `src/database/schema/class-materials.schema.ts` adds the
+fifteenth table `class_materials` (`class_id` FK to `classes` with
+`ON DELETE CASCADE`, `title`, `type` on the new enum type `material_type`,
+nullable `content` text and `url` text, `position` integer defaulting to `0`
+for ordering, nullable `created_by` FK to `users` with `ON DELETE SET NULL`,
+timestamps, plus the index `class_materials_class_position` on
+`(class_id, position)` for the ordered per-class listing) and the seventh enum
+type `material_type` (`text`, `document`, `video` — the vocabulary the
+frontend's `saveMaterial` action already names). The baseline is now
+`drizzle/20270101211840_baseline/`; `src/database/migrations.spec.ts` pins the
+fifteen tables, the seven enum types, `material_type`'s exact values, the
+position index, and the two foreign keys. The "fourteen tables" wording above
+describes the state before #44.
+
 ## Consequences
 
 - A clean database built from migrations alone is queryable by every endpoint.

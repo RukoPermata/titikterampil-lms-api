@@ -1,4 +1,10 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  INestApplication,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'node:net';
 import {
@@ -18,6 +24,8 @@ import { ClassesController } from './modules/classes/classes.controller';
 import { ClassesService } from './modules/classes/classes.service';
 import { GradingController } from './modules/grading/grading.controller';
 import { GradingService } from './modules/grading/grading.service';
+import { MaterialsController } from './modules/materials/materials.controller';
+import { MaterialsService } from './modules/materials/materials.service';
 import { PaymentsController } from './modules/payments/payments.controller';
 import { PaymentsService } from './modules/payments/payments.service';
 import { TransactionsController } from './modules/payments/transactions.controller';
@@ -90,7 +98,8 @@ async function createApp(
       | 'users'
       | 'cbt'
       | 'transactions'
-      | 'classes',
+      | 'classes'
+      | 'materials',
       unknown
     >
   > = {},
@@ -109,6 +118,7 @@ async function createApp(
       CbtController,
       GradingController,
       ClassesController,
+      MaterialsController,
     ],
     providers: [
       { provide: DRIZZLE_DB, useValue: db },
@@ -124,6 +134,7 @@ async function createApp(
       { provide: CbtService, useValue: services.cbt ?? {} },
       { provide: GradingService, useValue: {} },
       { provide: ClassesService, useValue: services.classes ?? {} },
+      { provide: MaterialsService, useValue: services.materials ?? {} },
       // `AuthController` menyuntik ketiga layanan ini di konstruktornya; cukup
       // stub karena hanya `GET /api/auth/me` yang dipanggil di sini dan itu
       // membaca `req.user` tanpa menyentuh database.
@@ -789,6 +800,267 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       expect(invalid.status).toBe(400);
     }
     expect(enrollStudents).toHaveBeenCalledTimes(1);
+  });
+
+  it('materi kelas: baca sesi mana pun, tulis pengajar pemilik kelas atau admin (#44)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const MATERIAL_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const materi = {
+      id: MATERIAL_ID,
+      classId: CLASS_ID,
+      title: 'Ringkasan Limit Fungsi',
+      type: 'text',
+      content: 'Limit adalah nilai yang didekati fungsi.',
+      url: null,
+      position: 0,
+      createdBy: VOUCHER_ID,
+      createdAt: '2027-01-02T01:00:00.000Z',
+      updatedAt: '2027-01-02T01:00:00.000Z',
+    };
+
+    // Penelepon anonim ditolak 401 sebelum menyentuh layanan.
+    await boot(ANONYMOUS);
+    for (const [method, path] of [
+      ['GET', `/api/classes/${CLASS_ID}/materials`],
+      ['POST', `/api/classes/${CLASS_ID}/materials`],
+      ['PATCH', `/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`],
+      ['DELETE', `/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, { method });
+      expect([method, path, response.status]).toEqual([method, path, 401]);
+    }
+
+    // Peserta dan pengajar boleh membaca materi kelas (sesi mana pun)...
+    const findAll = jest.fn().mockResolvedValue([materi]);
+    for (const who of [STUDENT, TEACHER]) {
+      await app.close();
+      await boot(who, { materials: { findAll } });
+      const response = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+        { headers: headers(who) },
+      );
+      expect([who.role, 'GET /classes/:id/materials', response.status]).toEqual(
+        [who.role, 'GET /classes/:id/materials', 200],
+      );
+      const body = (await response.json()) as {
+        status: string;
+        data: Array<{ id: string; type: string; url: string | null }>;
+      };
+      expect(body.status).toBe('success');
+      expect(body.data[0]).toMatchObject({ id: MATERIAL_ID, type: 'text' });
+    }
+    expect(findAll).toHaveBeenCalledWith(CLASS_ID);
+
+    // ...tetapi peserta tidak boleh mempublikasikan, mengubah, atau menghapus.
+    await app.close();
+    await boot(STUDENT);
+    for (const [method, path] of [
+      ['POST', `/api/classes/${CLASS_ID}/materials`],
+      ['PATCH', `/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`],
+      ['DELETE', `/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`],
+    ] as Array<[string, string]>) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { ...headers(STUDENT), 'Content-Type': 'application/json' },
+        body: method === 'DELETE' ? undefined : JSON.stringify({ title: 'ab' }),
+      });
+      expect([method, path, response.status]).toEqual([method, path, 403]);
+    }
+
+    // Pengajar membuat materi untuk kelasnya: body diteruskan ke layanan
+    // bersama identitas sesi (dari `@CurrentUser()`, bukan dari body).
+    const create = jest.fn().mockResolvedValue(materi);
+    const update = jest.fn().mockResolvedValue({ ...materi, position: 2 });
+    const remove = jest.fn().mockResolvedValue({
+      message: 'Materi berhasil dihapus',
+      data: materi,
+    });
+    await app.close();
+    await boot(TEACHER, { materials: { create, update, remove } });
+
+    const created = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+      {
+        method: 'POST',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '  Ringkasan Limit Fungsi  ',
+          type: 'text',
+          content: 'Limit adalah nilai yang didekati fungsi.',
+        }),
+      },
+    );
+    expect(created.status).toBe(201);
+    expect(create).toHaveBeenCalledWith(
+      CLASS_ID,
+      {
+        title: 'Ringkasan Limit Fungsi',
+        type: 'text',
+        content: 'Limit adalah nilai yang didekati fungsi.',
+      },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const createdBody = (await created.json()) as {
+      status: string;
+      data: { id: string };
+    };
+    expect(createdBody).toMatchObject({ status: 'success' });
+    expect(createdBody.data.id).toBe(MATERIAL_ID);
+
+    const patched = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ position: 2 }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    expect(update).toHaveBeenCalledWith(
+      CLASS_ID,
+      MATERIAL_ID,
+      { position: 2 },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+
+    const deleted = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`,
+      { method: 'DELETE', headers: headers(TEACHER) },
+    );
+    expect(deleted.status).toBe(200);
+    expect(remove).toHaveBeenCalledWith(
+      CLASS_ID,
+      MATERIAL_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+    const deletedBody = (await deleted.json()) as {
+      message: string;
+      data: { id: string };
+    };
+    expect(deletedBody).toMatchObject({
+      message: 'Materi berhasil dihapus',
+      data: { id: MATERIAL_ID },
+    });
+
+    // Body yang bentuknya salah ditolak DTO sebelum layanan dipanggil.
+    for (const body of [
+      {},
+      { title: 'ab', type: 'text', content: 'Isi.' },
+      { title: 'Jenis Aneh', type: 'pdf', content: 'Isi.' },
+      { title: 'Urutan Aneh', type: 'text', content: 'Isi.', position: -1 },
+    ]) {
+      const invalid = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+        {
+          method: 'POST',
+          headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(invalid.status).toBe(400);
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+
+    // Admin juga boleh menulis materi kelas mana pun.
+    const adminCreate = jest.fn().mockResolvedValue(materi);
+    await app.close();
+    await boot(ADMIN, { materials: { create: adminCreate } });
+    const adminPost = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+      {
+        method: 'POST',
+        headers: { ...headers(ADMIN), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Video Limit',
+          type: 'video',
+          url: 'https://www.youtube.com/watch?v=abc',
+        }),
+      },
+    );
+    expect(adminPost.status).toBe(201);
+    expect(adminCreate).toHaveBeenCalledWith(
+      CLASS_ID,
+      {
+        title: 'Video Limit',
+        type: 'video',
+        url: 'https://www.youtube.com/watch?v=abc',
+      },
+      expect.objectContaining({ id: VOUCHER_ID, role: 'admin' }),
+    );
+  });
+
+  it('materi kelas: pengajar kelas lain dan pasangan jenis ↔ isi ditolak di layanan (#44)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const MATERIAL_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    // Pengajar bukan pemilik kelas: layanan menolak 403 lewat jalur HTTP.
+    const create = jest
+      .fn()
+      .mockRejectedValue(
+        new ForbiddenException(
+          'Anda bukan pengajar kelas ini; materi kelas lain tidak dapat diubah.',
+        ),
+      );
+    await boot(TEACHER, { materials: { create } });
+    const bukanPemilik = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+      {
+        method: 'POST',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Materi Kelas Lain',
+          type: 'text',
+          content: 'Isi.',
+        }),
+      },
+    );
+    expect(bukanPemilik.status).toBe(403);
+
+    // Aturan jenis ↔ isi tinggal di layanan: jenis `video` tanpa url dan url
+    // `javascript:` ditolak 400 dengan pesan Indonesia.
+    const createInvalid = jest
+      .fn()
+      .mockRejectedValue(
+        new BadRequestException(
+          'Tautan materi harus berupa alamat http atau https.',
+        ),
+      );
+    await app.close();
+    await boot(TEACHER, { materials: { create: createInvalid } });
+    for (const body of [
+      { title: 'Video Tanpa Tautan', type: 'video' },
+      { title: 'Tautan Jahat', type: 'video', url: 'javascript:alert(1)' },
+      { title: 'Teks Kosong', type: 'text', content: '   ' },
+    ]) {
+      const response = await fetch(
+        `${baseUrl}/api/classes/${CLASS_ID}/materials`,
+        {
+          method: 'POST',
+          headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(response.status).toBe(400);
+    }
+
+    // Kelas atau materi yang tidak ada → 404 dari layanan.
+    const update = jest
+      .fn()
+      .mockRejectedValue(
+        new NotFoundException(
+          `Materi dengan ID ${MATERIAL_ID} tidak ditemukan.`,
+        ),
+      );
+    await app.close();
+    await boot(TEACHER, { materials: { update } });
+    const ghost = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/materials/${MATERIAL_ID}`,
+      {
+        method: 'PATCH',
+        headers: { ...headers(TEACHER), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Judul Baru' }),
+      },
+    );
+    expect(ghost.status).toBe(404);
   });
 
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {
