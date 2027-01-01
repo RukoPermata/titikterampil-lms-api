@@ -33,7 +33,8 @@ import {
   validateExam,
 } from './exam';
 
-type Tx = Parameters<Parameters<DrizzleDB['transaction']>[0]>[0];
+/** Handle transaksi Drizzle; di luar modul sengaja tidak diekspor lewat barrel. */
+export type Tx = Parameters<Parameters<DrizzleDB['transaction']>[0]>[0];
 export type Student = { id: string; level: string };
 // Batas integrasi: hanya penyedia server yang memeriksa publikasi, jenjang dan hak akses.
 export const CBT_PACKAGE_ACCESS = Symbol('CBT_PACKAGE_ACCESS');
