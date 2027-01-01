@@ -76,6 +76,18 @@ test-support/
 3. Inject database di service modul mana pun dengan `@Inject(DRIZZLE_DB) private readonly db: DrizzleDB`.
 4. Jalankan `npm run db:generate` lalu `npm run db:migrate`.
 
+## Migrasi Database
+
+Folder `drizzle/` berisi satu migrasi baseline (`drizzle/<timestamp>_baseline/`)
+yang membuat seluruh tabel dan tipe enum dari nol. Riwayat migrasi lama sudah
+dihapus; lihat `docs/adr/0001-squash-migrations-into-one-baseline.md`.
+
+Database kosong dapat dibangun hanya dari migrasi:
+
+```sh
+npm run db:migrate
+```
+
 ## Standar Kode
 
 1. Setiap fungsi bernama wajib memiliki JSDoc bahasa Indonesia (`@param`, `@returns`).
