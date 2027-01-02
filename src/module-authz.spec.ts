@@ -37,6 +37,9 @@ import { VouchersController } from './modules/payments/vouchers.controller';
 import { VouchersService } from './modules/payments/vouchers.service';
 import { QuestionsController } from './modules/questions/questions.controller';
 import { QuestionsService } from './modules/questions/questions.service';
+import { ClassResultsController } from './modules/results/results.controller';
+import { ResultsService } from './modules/results/results.service';
+import { TeacherClassesController } from './modules/results/teacher-classes.controller';
 import { TryoutsController } from './modules/tryouts/tryouts.controller';
 import { TryoutsService } from './modules/tryouts/tryouts.service';
 import { AdminSummaryController } from './modules/users/admin-summary.controller';
@@ -103,7 +106,8 @@ async function createApp(
       | 'transactions'
       | 'classes'
       | 'materials'
-      | 'assignments',
+      | 'assignments'
+      | 'results',
       unknown
     >
   > = {},
@@ -125,6 +129,8 @@ async function createApp(
       MaterialsController,
       ClassAssignmentsController,
       AssignmentsController,
+      TeacherClassesController,
+      ClassResultsController,
     ],
     providers: [
       { provide: DRIZZLE_DB, useValue: db },
@@ -142,6 +148,7 @@ async function createApp(
       { provide: ClassesService, useValue: services.classes ?? {} },
       { provide: MaterialsService, useValue: services.materials ?? {} },
       { provide: AssignmentsService, useValue: services.assignments ?? {} },
+      { provide: ResultsService, useValue: services.results ?? {} },
       // `AuthController` menyuntik ketiga layanan ini di konstruktornya; cukup
       // stub karena hanya `GET /api/auth/me` yang dipanggil di sini dan itu
       // membaca `req.user` tanpa menyentuh database.
@@ -1679,6 +1686,174 @@ describe('Batas API — autentikasi dan otorisasi modul', () => {
       score: 87,
       feedback: 'Langkahnya benar.',
     });
+  });
+
+  it('hasil & monitoring kelas: baca untuk pengajar pemilik/admin, peserta dan anonim ditolak, id bukan uuid 400 (#47)', async () => {
+    const CLASS_ID = '11111111-1111-4111-8111-111111111111';
+    const rekap = {
+      class: { id: CLASS_ID, title: 'Matematika', teacherId: VOUCHER_ID },
+      assignments: [],
+      summary: {
+        studentCount: 0,
+        assignmentCount: 0,
+        submittedCount: 0,
+        gradedCount: 0,
+        averageScore: null,
+      },
+      students: [],
+    };
+    const monitoring = { class: rekap.class, assignments: [], students: [] };
+    const classes = [
+      { id: CLASS_ID, title: 'Matematika', teacherId: VOUCHER_ID },
+    ];
+
+    // Penelepon anonim ditolak 401 di guard, sebelum layanan.
+    const listTeacherClasses = jest.fn().mockResolvedValue(classes);
+    const classResults = jest.fn().mockResolvedValue(rekap);
+    const classMonitoring = jest.fn().mockResolvedValue(monitoring);
+    await boot(ANONYMOUS, {
+      results: { listTeacherClasses, classResults, classMonitoring },
+    });
+    for (const path of [
+      '/api/teacher/classes',
+      `/api/classes/${CLASS_ID}/results`,
+      `/api/classes/${CLASS_ID}/monitoring`,
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      expect([path, response.status]).toEqual([path, 401]);
+    }
+    expect(listTeacherClasses).not.toHaveBeenCalled();
+    expect(classResults).not.toHaveBeenCalled();
+    expect(classMonitoring).not.toHaveBeenCalled();
+
+    // Pengajar pemilik membaca kelas yang diajar, rekap hasil, dan monitoring.
+    await app.close();
+    await boot(TEACHER, {
+      results: { listTeacherClasses, classResults, classMonitoring },
+    });
+    const kelas = await fetch(`${baseUrl}/api/teacher/classes`, {
+      headers: headers(TEACHER),
+    });
+    expect(kelas.status).toBe(200);
+    expect(await kelas.json()).toEqual({ status: 'success', data: classes });
+    expect(listTeacherClasses).toHaveBeenCalledWith(
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+
+    const hasil = await fetch(`${baseUrl}/api/classes/${CLASS_ID}/results`, {
+      headers: headers(TEACHER),
+    });
+    expect(hasil.status).toBe(200);
+    expect(await hasil.json()).toEqual({ status: 'success', data: rekap });
+    expect(classResults).toHaveBeenCalledWith(
+      CLASS_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'teacher' }),
+    );
+
+    const pantau = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/monitoring`,
+      {
+        headers: headers(TEACHER),
+      },
+    );
+    expect(pantau.status).toBe(200);
+    expect(await pantau.json()).toEqual({
+      status: 'success',
+      data: monitoring,
+    });
+
+    // Id kelas bukan uuid ditolak ParseUUIDPipe 400 sebelum layanan.
+    classResults.mockClear();
+    const bukanUuid = await fetch(`${baseUrl}/api/classes/bukan-uuid/results`, {
+      headers: headers(TEACHER),
+    });
+    expect(bukanUuid.status).toBe(400);
+    expect(classResults).not.toHaveBeenCalled();
+
+    // Kelas tidak ada → 404 dari layanan (kelas dibaca lewat `ClassesService`,
+    // 404 lebih dulu daripada aturan kepemilikan); pengajar kelas lain → 403
+    // (layanan yang memutuskan, bukan guard).
+    const notFound = jest
+      .fn()
+      .mockRejectedValue(
+        new NotFoundException(`Kelas dengan ID ${CLASS_ID} tidak ditemukan.`),
+      );
+    const bukanPemilik = jest
+      .fn()
+      .mockRejectedValue(
+        new ForbiddenException('Anda bukan pengajar kelas ini;'),
+      );
+    await app.close();
+    await boot(TEACHER, {
+      results: {
+        listTeacherClasses,
+        classResults: notFound,
+        classMonitoring: notFound,
+      },
+    });
+    for (const path of [
+      `/api/classes/${CLASS_ID}/results`,
+      `/api/classes/${CLASS_ID}/monitoring`,
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: headers(TEACHER),
+      });
+      expect([path, response.status]).toEqual([path, 404]);
+    }
+    await app.close();
+    await boot(TEACHER, {
+      results: {
+        listTeacherClasses,
+        classResults: bukanPemilik,
+        classMonitoring: bukanPemilik,
+      },
+    });
+    const bukanMilik = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/monitoring`,
+      {
+        headers: headers(TEACHER),
+      },
+    );
+    expect(bukanMilik.status).toBe(403);
+
+    // Admin boleh (superuser baca modul lain).
+    await app.close();
+    await boot(ADMIN, {
+      results: { listTeacherClasses, classResults, classMonitoring },
+    });
+    const adminHasil = await fetch(
+      `${baseUrl}/api/classes/${CLASS_ID}/results`,
+      {
+        headers: headers(ADMIN),
+      },
+    );
+    expect(adminHasil.status).toBe(200);
+    expect(classResults).toHaveBeenLastCalledWith(
+      CLASS_ID,
+      expect.objectContaining({ id: VOUCHER_ID, role: 'admin' }),
+    );
+
+    // Peserta ditolak 403 di guard `@Roles('teacher', 'admin')`.
+    const studentCalls = jest.fn();
+    await app.close();
+    await boot(STUDENT, {
+      results: {
+        listTeacherClasses: studentCalls,
+        classResults: studentCalls,
+        classMonitoring: studentCalls,
+      },
+    });
+    for (const path of [
+      '/api/teacher/classes',
+      `/api/classes/${CLASS_ID}/results`,
+      `/api/classes/${CLASS_ID}/monitoring`,
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: headers(STUDENT),
+      });
+      expect([path, response.status]).toEqual([path, 403]);
+    }
+    expect(studentCalls).not.toHaveBeenCalled();
   });
 
   it('GET /api/auth/me menolak penelepon anonim dan meneruskan grade sesi ke klien', async () => {

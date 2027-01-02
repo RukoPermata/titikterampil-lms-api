@@ -38,13 +38,13 @@ npm run db:studio     # Buka Drizzle Studio
 
 Lihat `.env.example` untuk daftar lengkap:
 
-| Variabel | Keterangan |
-|---|---|
-| `DATABASE_URL` | Koneksi PostgreSQL |
-| `PORT` | Port HTTP server (default 4000) |
-| `FRONTEND_URL` | Origin frontend untuk CORS |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Pengiriman OTP 2FA via email |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | Google OAuth 2.0 |
+| Variabel                                                          | Keterangan                      |
+| ----------------------------------------------------------------- | ------------------------------- |
+| `DATABASE_URL`                                                    | Koneksi PostgreSQL              |
+| `PORT`                                                            | Port HTTP server (default 4000) |
+| `FRONTEND_URL`                                                    | Origin frontend untuk CORS      |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`   | Pengiriman OTP 2FA via email    |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | Google OAuth 2.0                |
 
 ## Struktur Modul & Pembagian Tim
 
@@ -68,12 +68,14 @@ src/
     ├── grading/             # Hilmy — Penilaian esai manual & member oleh pengajar
     ├── classes/             # Kelas: CRUD admin, penugasan pengajar, keanggotaan peserta (#42, #43)
     ├── materials/           # Materi kelas: teks, tautan dokumen, tautan video — sub-rute /api/classes/:id/materials (#44)
-    └── assignments/         # Tugas kelas, pengumpulan jawaban peserta, dan penilaiannya — sub-rute /api/classes/:id/assignments dan /api/assignments/:id (#45, #46)
+    ├── assignments/         # Tugas kelas, pengumpulan jawaban peserta, dan penilaiannya — sub-rute /api/classes/:id/assignments dan /api/assignments/:id (#45, #46)
+    └── results/             # Rekap hasil & monitoring kelas (baca saja) — /api/teacher/classes, /api/classes/:id/results, /api/classes/:id/monitoring (#47)
 test-support/
 └── mapped-types.cjs         # Shim @nestjs/mapped-types (ESM-only) untuk Jest; lihat package.json moduleNameMapper
 ```
 
 ## Cara Menambah Tabel Baru (Drizzle)
+
 1. Buat berkas skema baru di `src/database/schema/<nama>.schema.ts`.
 2. Ekspor berkas tersebut dari `src/database/schema/index.ts`.
 3. Inject database di service modul mana pun dengan `@Inject(DRIZZLE_DB) private readonly db: DrizzleDB`.

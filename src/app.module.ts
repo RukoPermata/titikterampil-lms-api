@@ -12,6 +12,7 @@ import { GradingModule } from './modules/grading/grading.module';
 import { MaterialsModule } from './modules/materials/materials.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { QuestionsModule } from './modules/questions/questions.module';
+import { ResultsModule } from './modules/results/results.module';
 import { TryoutsModule } from './modules/tryouts/tryouts.module';
 import { UsersModule } from './modules/users/users.module';
 
@@ -31,6 +32,7 @@ import { UsersModule } from './modules/users/users.module';
     ClassesModule,
     MaterialsModule,
     AssignmentsModule,
+    ResultsModule,
   ],
   controllers: [AppController],
   providers: [AppService],
