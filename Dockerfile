@@ -9,6 +9,10 @@ FROM deps AS build
 COPY . .
 RUN npm run build
 
+# One-shot migration runner: has drizzle-kit (devDependency), drizzle/ folder and drizzle.config.ts.
+FROM build AS migrate
+CMD ["npx", "drizzle-kit", "migrate"]
+
 FROM base AS prod-deps
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
@@ -17,7 +21,6 @@ FROM base AS release
 ENV NODE_ENV=production
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/drizzle.config.ts ./drizzle.config.ts
 COPY package.json ./
 
 USER node

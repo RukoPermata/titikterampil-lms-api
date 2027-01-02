@@ -20,7 +20,7 @@ Server berjalan di `http://localhost:4000/api` (contoh healthcheck: `GET http://
 docker compose up -d
 ```
 
-Compose menyediakan `api`, `postgres`, dan `cache` (valkey).
+Compose menyediakan `api`, `postgres`, dan `cache` (valkey). Untuk deployment gabungan dengan frontend (migrasi otomatis, healthcheck, env produksi), gunakan `compose.yml` di direktori induk workspace yang menjalankan target `migrate` lalu `release` dari `Dockerfile`.
 
 ## Perintah Penting
 
