@@ -12,7 +12,7 @@ npm install
 npm run start:dev
 ```
 
-Server berjalan di `http://localhost:4000/api` (contoh healthcheck: `GET http://localhost:4000/api/health`).
+Server berjalan di `http://localhost:4000/api` (contoh healthcheck: `GET http://localhost:4000/api/health`). Dokumentasi Swagger UI tersedia di `/api/docs` (spesifikasi OpenAPI JSON di `/api/docs-json`).
 
 ### Menjalankan dengan Docker Compose
 
