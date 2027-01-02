@@ -2,31 +2,32 @@ services:
   api:
     build: .
     restart: always
-    ports:
-      - '4000:4000'
+    expose:
+      - '4000'
     environment:
       - PORT=4000
-      - DATABASE_URL=postgresql://titikterampil:titikterampil@postgres:5432/titikterampil
-      - FRONTEND_URL=http://localhost:3000
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-titikterampil}:${POSTGRES_PASSWORD:-titikterampil}@postgres:5432/${POSTGRES_DB:-titikterampil}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-465}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-Titik Terampil <titikterampil.auth@gmail.com>}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - GOOGLE_CALLBACK_URL=${GOOGLE_CALLBACK_URL:-http://localhost:4000/api/auth/google/callback}
     depends_on:
       - postgres
-      - cache
 
   postgres:
-    image: postgres
+    image: postgres:17-alpine
     restart: always
     environment:
-      - POSTGRES_PASSWORD=titikterampil
-      - POSTGRES_USER=titikterampil
-      - POSTGRES_DB=titikterampil
-    ports:
-      - '5432:5432'
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-titikterampil}
+      - POSTGRES_USER=${POSTGRES_USER:-titikterampil}
+      - POSTGRES_DB=${POSTGRES_DB:-titikterampil}
     volumes:
-      - postgres_data:/var/lib/postgresql
-
-  cache:
-    image: valkey/valkey
-    restart: always
+      - postgres_data:/var/lib/postgresql/data
 
 volumes:
   postgres_data:
