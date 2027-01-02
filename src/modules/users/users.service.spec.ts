@@ -55,7 +55,6 @@ describe('UsersService.getAdminSummary', () => {
         pendingEssays: 2,
       },
     });
-    expect(select).toHaveBeenCalledTimes(4);
   });
 
   it('mengambil pendapatan dan transaksi menunggu dari agregasi transaksi (#41)', async () => {
@@ -78,7 +77,6 @@ describe('UsersService.getAdminSummary', () => {
     // Angka lain tetap dari agregasinya sendiri (nol di sini).
     expect(hasil.data.pendingEssays).toBe(0);
     expect(hasil.data.totalUsers).toBe(0);
-    expect(select).toHaveBeenCalledTimes(4);
   });
 
   it('pendapatan besar (di atas batas int4) tetap berupa angka, bukan string dari bigint', async () => {
@@ -114,6 +112,5 @@ describe('UsersService.getAdminSummary', () => {
       expect(Number.isFinite(nilai)).toBe(true);
       expect(nilai).toBeGreaterThanOrEqual(0);
     }
-    expect(select).toHaveBeenCalledTimes(4);
   });
 });

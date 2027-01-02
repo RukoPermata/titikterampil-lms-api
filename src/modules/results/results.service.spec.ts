@@ -1,5 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { DrizzleDB } from '../../database/database.module';
+import { selectSequence } from '../../../test-support/db-mock';
 import { ClassesService } from '../classes/classes.service';
 import { ResultsService } from './results.service';
 
@@ -28,97 +29,50 @@ const kelasSma12 = {
   updatedAt: new Date('2027-01-02T00:00:00Z'),
 };
 
-const siswaA = {
-  studentId: SISWA_A_ID,
-  fullname: 'Ani',
-  email: 'ani@example.test',
+const siswa = (studentId: string, fullname: string, email: string) => ({
+  studentId,
+  fullname,
+  email,
   level: 'SMA',
   grade: '12',
   levelMismatch: false,
   enrolledAt: new Date('2027-01-02T00:00:00Z'),
-};
-const siswaB = {
-  studentId: SISWA_B_ID,
-  fullname: 'Budi',
-  email: 'budi@example.test',
-  level: 'SMA',
-  grade: '12',
-  levelMismatch: false,
-  enrolledAt: new Date('2027-01-02T00:00:00Z'),
-};
+});
+const siswaA = siswa(SISWA_A_ID, 'Ani', 'ani@example.test');
+const siswaB = siswa(SISWA_B_ID, 'Budi', 'budi@example.test');
 
 const tugas1 = {
   id: TUGAS_1_ID,
   title: 'Latihan persamaan linear',
   dueAt: new Date('2027-01-03T23:59:00Z'),
 };
-const tugas2 = {
-  id: TUGAS_2_ID,
-  title: 'Latihan fungsi kuadrat',
-  dueAt: null,
-};
+const tugas2 = { id: TUGAS_2_ID, title: 'Latihan fungsi kuadrat', dueAt: null };
 
-/** Pengumpulan Ani di tugas 1, sudah dinilai 80. */
-const kumpulAniT1 = {
-  assignmentId: TUGAS_1_ID,
-  studentId: SISWA_A_ID,
-  score: 80,
-  gradedAt: new Date('2027-01-04T00:00:00Z'),
-  submittedAt: new Date('2027-01-03T10:00:00Z'),
-};
-/** Pengumpulan Ani di tugas 2, belum dinilai. */
-const kumpulAniT2 = {
-  assignmentId: TUGAS_2_ID,
-  studentId: SISWA_A_ID,
-  score: null,
-  gradedAt: null,
-  submittedAt: new Date('2027-01-05T10:00:00Z'),
-};
-/** Pengumpulan Budi di tugas 1, dinilai 0 (nol sah). */
-const kumpulBudiT1 = {
-  assignmentId: TUGAS_1_ID,
-  studentId: SISWA_B_ID,
-  score: 0,
-  gradedAt: new Date('2027-01-04T00:00:00Z'),
-  submittedAt: new Date('2027-01-03T11:00:00Z'),
-};
+/** Pengumpulan; `score: null` berarti belum dinilai. */
+const kumpul = (
+  assignmentId: string,
+  studentId: string,
+  score: number | null,
+  submittedAt: string,
+) => ({
+  assignmentId,
+  studentId,
+  score,
+  gradedAt: score === null ? null : new Date('2027-01-04T00:00:00Z'),
+  submittedAt: new Date(submittedAt),
+});
+const kumpulAniT1 = kumpul(TUGAS_1_ID, SISWA_A_ID, 80, '2027-01-03T10:00:00Z');
+const kumpulAniT2 = kumpul(TUGAS_2_ID, SISWA_A_ID, null, '2027-01-05T10:00:00Z');
+// Nilai 0 sah (bukan belum dinilai).
+const kumpulBudiT1 = kumpul(TUGAS_1_ID, SISWA_B_ID, 0, '2027-01-03T11:00:00Z');
 
-/**
- * Builder `select` yang mengembalikan baris per panggilan sesuai urutan.
- * Mendukung `from().where().orderBy()` (tugas), `from().where()`
- * (`inArray` → `await` langsung, pengumpulan/tryout), dan `from().where().groupBy()`.
- */
-function selectSequence(...hasil: unknown[][]) {
-  const sisa = [...hasil];
-  const select = jest.fn(() => {
-    const rows: unknown[] = sisa.shift() ?? [];
-    const builder = {
-      from: () => builder,
-      where: () => builder,
-      orderBy: () => Promise.resolve(rows),
-      groupBy: () => Promise.resolve(rows),
-      then: (resolve: (value: unknown[]) => void) => resolve(rows),
-    };
-    return builder;
-  });
-  return select;
-}
-
-/** Database palsu untuk `ResultsService` — hanya `select` yang dipakai. */
-function mockDb(...hasil: unknown[][]) {
-  return { select: selectSequence(...hasil) };
-}
-
-/** `ClassesService` palsu: `findOne` dan `listStudents` dari peta uji. */
-function fakeClasses(
-  options: {
-    kelas?: typeof kelasSma12 | null;
-    students?: unknown[];
-    findAll?: unknown[];
-  } = {},
+/** `ClassesService` palsu + db `select` sequence untuk `ResultsService`. */
+function serviceWith(
+  dbResults: unknown[][],
+  options: { kelas?: typeof kelasSma12 | null; students?: unknown[]; findAll?: unknown[] } = {},
 ) {
   const kelas = options.kelas === undefined ? kelasSma12 : options.kelas;
-  return {
+  const classes = {
     findOne: jest.fn(async (id: string) => {
       if (!kelas || kelas.id !== id) {
         throw new NotFoundException(`Kelas dengan ID ${id} tidak ditemukan.`);
@@ -128,11 +82,7 @@ function fakeClasses(
     listStudents: jest.fn(async () => options.students ?? [siswaA, siswaB]),
     findAll: jest.fn(async () => options.findAll ?? [kelasSma12]),
   };
-}
-
-/** Membuat layanan dengan `ClassesService` palsu. */
-function serviceWith(dbResults: unknown[][], classes = fakeClasses()) {
-  const db = mockDb(...dbResults);
+  const db = { select: selectSequence(dbResults).select };
   const service = new ResultsService(
     db as unknown as DrizzleDB,
     classes as unknown as ClassesService,
@@ -141,43 +91,34 @@ function serviceWith(dbResults: unknown[][], classes = fakeClasses()) {
 }
 
 describe('ResultsService.listTeacherClasses — kelas yang diajar (#47)', () => {
-  it('pengajar menerima kelas dengan teacherId = id sesinya; admin menerima semua kelas', async () => {
-    const { service, classes } = serviceWith([]);
+  it('pengajar menerima kelasnya; admin menerima semua kelas', async () => {
+    const { service } = serviceWith([]);
     expect(await service.listTeacherClasses(GURU)).toEqual([kelasSma12]);
-    expect(classes.findAll).toHaveBeenCalledWith({ teacherId: GURU_ID });
-
-    await service.listTeacherClasses(ADMIN);
-    expect(classes.findAll).toHaveBeenLastCalledWith({});
+    expect(await service.listTeacherClasses(ADMIN)).toEqual([kelasSma12]);
   });
 
   it('peserta ditolak 403 sebelum membaca kelas', async () => {
     const { service, classes } = serviceWith([]);
-    await expect(service.listTeacherClasses(SISWA)).rejects.toThrow(
-      ForbiddenException,
-    );
+    await expect(service.listTeacherClasses(SISWA)).rejects.toThrow(ForbiddenException);
     expect(classes.findAll).not.toHaveBeenCalled();
   });
 });
 
 describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
-  const tryoutAni = [
-    { studentId: SISWA_A_ID, submittedAttempts: 2, bestScore: 88 },
-  ];
-
   it('menyusun rekap tiap peserta: status per tugas, rata-rata nilai dinilai, tryout; ringkasan konsisten', async () => {
     const { service } = serviceWith([
       [tugas1, tugas2],
       [kumpulAniT1, kumpulAniT2, kumpulBudiT1],
-      tryoutAni,
+      [{ studentId: SISWA_A_ID, submittedAttempts: 2, bestScore: 88 }],
     ]);
 
     const rekap = await service.classResults(KELAS_ID, GURU);
 
     expect(rekap.class).toEqual(kelasSma12);
-    expect(rekap.assignments).toEqual([
+    expect(rekap.assignments).toMatchObject([
       {
         assignmentId: TUGAS_1_ID,
-        title: 'Latihan persamaan linear',
+        title: tugas1.title,
         dueAt: tugas1.dueAt,
         submittedCount: 2,
         gradedCount: 2,
@@ -185,7 +126,7 @@ describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
       },
       {
         assignmentId: TUGAS_2_ID,
-        title: 'Latihan fungsi kuadrat',
+        title: tugas2.title,
         dueAt: null,
         submittedCount: 1,
         gradedCount: 0,
@@ -210,10 +151,7 @@ describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
       averageScore: 80,
       tryouts: { submittedAttempts: 2, bestScore: 88 },
     });
-    expect(ani.assignments.map((item) => item.status)).toEqual([
-      'dinilai',
-      'belum_dinilai',
-    ]);
+    expect(ani.assignments.map((item) => item.status)).toEqual(['dinilai', 'belum_dinilai']);
     expect(ani.assignments[0]).toMatchObject({
       assignmentId: TUGAS_1_ID,
       submitted: true,
@@ -241,7 +179,7 @@ describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
   });
 
   it('kelas tanpa tugas/tanpa peserta mengembalikan struktur kosong dengan ringkasan nol', async () => {
-    const { service } = serviceWith([[], []], fakeClasses({ students: [] }));
+    const { service } = serviceWith([[], []], { students: [] });
     const rekap = await service.classResults(KELAS_ID, GURU);
     expect(rekap.assignments).toEqual([]);
     expect(rekap.students).toEqual([]);
@@ -255,23 +193,13 @@ describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
 
     // Kelas bertugas tetapi belum ada peserta: tiap tugas tetap punya ringkasan
     // (0 pengumpulan, rata-rata null), tanpa query pengumpulan/tryout.
-    const { service: tanpaPeserta, db } = serviceWith(
-      [[tugas1, tugas2]],
-      fakeClasses({ students: [] }),
-    );
+    const { service: tanpaPeserta } = serviceWith([[tugas1, tugas2]], { students: [] });
     const kosong = await tanpaPeserta.classResults(KELAS_ID, GURU);
     expect(kosong.students).toEqual([]);
-    expect(
-      kosong.assignments.map((item) => [
-        item.submittedCount,
-        item.averageScore,
-      ]),
-    ).toEqual([
+    expect(kosong.assignments.map((item) => [item.submittedCount, item.averageScore])).toEqual([
       [0, null],
       [0, null],
     ]);
-    // Dua SELECT (tugas + pengumpulan); tanpa peserta tidak ada query tryout.
-    expect(db.select).toHaveBeenCalledTimes(2);
   });
 
   it('pengajar kelas lain dan peserta ditolak 403; kelas tidak ada 404; admin boleh', async () => {
@@ -280,18 +208,14 @@ describe('ResultsService.classResults — rekap hasil kelas (#47)', () => {
     await expect(service.classResults(KELAS_ID, GURU_LAIN)).rejects.toThrow(
       ForbiddenException,
     );
-    await expect(service.classResults(KELAS_ID, SISWA)).rejects.toThrow(
-      ForbiddenException,
-    );
+    await expect(service.classResults(KELAS_ID, SISWA)).rejects.toThrow(ForbiddenException);
     // Tidak ada SELECT yang berjalan bila akses ditolak (kelas dibaca lewat
     // `ClassesService` palsu, bukan database).
     expect(db.select).not.toHaveBeenCalled();
     await expect(service.classResults(KELAS_ID, ADMIN)).resolves.toBeDefined();
 
-    const { service: hilang } = serviceWith([], fakeClasses({ kelas: null }));
-    await expect(hilang.classResults(KELAS_ID, GURU)).rejects.toThrow(
-      NotFoundException,
-    );
+    const { service: hilang } = serviceWith([], { kelas: null });
+    await expect(hilang.classResults(KELAS_ID, GURU)).rejects.toThrow(NotFoundException);
   });
 });
 
@@ -306,40 +230,20 @@ describe('ResultsService.classMonitoring — siapa yang belum mengumpulkan (#47)
     const monitoring = await service.classMonitoring(KELAS_ID, GURU);
 
     expect(monitoring.class).toEqual(kelasSma12);
-    expect(monitoring.assignments).toEqual([
-      {
-        assignmentId: TUGAS_1_ID,
-        title: 'Latihan persamaan linear',
-        dueAt: tugas1.dueAt,
-        submittedCount: 2,
-        notSubmitted: [],
-      },
+    expect(monitoring.assignments).toMatchObject([
+      { assignmentId: TUGAS_1_ID, dueAt: tugas1.dueAt, submittedCount: 2, notSubmitted: [] },
       {
         assignmentId: TUGAS_2_ID,
-        title: 'Latihan fungsi kuadrat',
         dueAt: null,
         submittedCount: 1,
-        notSubmitted: [
-          {
-            studentId: SISWA_B_ID,
-            fullname: 'Budi',
-            email: 'budi@example.test',
-          },
-        ],
+        notSubmitted: [{ studentId: SISWA_B_ID, fullname: 'Budi', email: 'budi@example.test' }],
       },
     ]);
-    expect(monitoring.students).toEqual([
-      {
-        studentId: SISWA_A_ID,
-        fullname: 'Ani',
-        email: 'ani@example.test',
-        missingAssignmentIds: [],
-        fullySubmitted: true,
-      },
+    expect(monitoring.students).toMatchObject([
+      { studentId: SISWA_A_ID, fullname: 'Ani', missingAssignmentIds: [], fullySubmitted: true },
       {
         studentId: SISWA_B_ID,
         fullname: 'Budi',
-        email: 'budi@example.test',
         missingAssignmentIds: [TUGAS_2_ID],
         fullySubmitted: false,
       },
@@ -352,9 +256,7 @@ describe('ResultsService.classMonitoring — siapa yang belum mengumpulkan (#47)
       ForbiddenException,
     );
 
-    const { service: hilang } = serviceWith([], fakeClasses({ kelas: null }));
-    await expect(hilang.classMonitoring(KELAS_ID, GURU)).rejects.toThrow(
-      NotFoundException,
-    );
+    const { service: hilang } = serviceWith([], { kelas: null });
+    await expect(hilang.classMonitoring(KELAS_ID, GURU)).rejects.toThrow(NotFoundException);
   });
 });

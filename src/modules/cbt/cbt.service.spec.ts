@@ -1,6 +1,7 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { DrizzleDB } from '../../database/database.module';
+import { selectSequence } from '../../../test-support/db-mock';
 import type { Exam } from './exam';
 import { CbtService, rankLeaderboard, type Student } from './cbt.service';
 import type { Attempt } from '../../database/schema/cbt-attempts.schema';
@@ -11,30 +12,12 @@ import type { Attempt } from '../../database/schema/cbt-attempts.schema';
  * `select` memakai builder yang sama; hasilnya disiapkan berurutan.
  */
 function mockDb(hasil: unknown[][]) {
-  const sisa = [...hasil];
-  const selects: Record<string, unknown>[] = [];
-  const wheres: unknown[] = [];
-  const orders: unknown[] = [];
-  const select = jest.fn((fields: Record<string, unknown>) => {
-    selects.push(fields);
-    const baris = sisa.shift() ?? [];
-    const builder = {
-      from: () => builder,
-      where: (where: unknown) => {
-        wheres.push(where);
-        return builder;
-      },
-      groupBy: () => builder,
-      orderBy: (...order: unknown[]) => {
-        orders.push(order);
-        return Object.assign(Promise.resolve(baris), {
-          for: () => Promise.resolve(baris),
-        });
-      },
-      for: () => Promise.resolve(baris),
-    };
-    return builder;
-  });
+  const {
+    select,
+    selectFields: selects,
+    whereCalls: wheres,
+    orderCalls: orders,
+  } = selectSequence(hasil);
   const tx = { select };
   const db = {
     transaction: <T>(cb: (tx: unknown) => T) => cb(tx),

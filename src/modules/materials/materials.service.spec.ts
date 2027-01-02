@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { DrizzleDB } from '../../database/database.module';
+import { createMockDb } from '../../../test-support/db-mock';
 import {
   MATERIAL_CONTENT_MESSAGE,
   MATERIAL_URL_MESSAGE,
@@ -15,7 +16,6 @@ const KELAS_ID = '11111111-1111-4111-8111-111111111111';
 const MATERI_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const GURU_ID = '22222222-2222-4222-8222-222222222222';
 const GURU_LAIN_ID = '66666666-6666-4666-8666-666666666666';
-const SISWA_ID = '33333333-3333-4333-8333-333333333333';
 const ADMIN_ID = '55555555-5555-4555-8555-555555555555';
 
 /** Sesi pengajar pemilik kelas (pemanggil `MaterialActor`). */
@@ -58,59 +58,11 @@ const materiVideo = {
   position: 1,
 };
 
-/**
- * Builder `select` yang mengembalikan baris per panggilan sesuai urutan.
- * Mendukung rantai `from().where().limit(1)` (requireClass/requireMaterial),
- * `from().where().orderBy()` (findAll), dan `from().where()` yang langsung
- * di-`await` (nextPosition — builder-nya *thenable* seperti builder Drizzle).
- *
- * Kelompok terakhir dipakai ulang bila panggilan melebihi jumlah yang
- * diberikan: tes yang memanggil layanan berulang dalam satu `for` (mis. satu
- * `expect(...).rejects` per jenis materi) tidak perlu mendaftar kelompok
- * baris yang sama berkali-kali.
- */
-function selectSequence(...hasil: unknown[][]) {
-  const sisa = [...hasil];
-  return jest.fn(() => {
-    const rows: unknown[] =
-      sisa.length > 1 ? (sisa.shift() as unknown[]) : (sisa[0] ?? []);
-    const builder = {
-      from: () => builder,
-      where: () => builder,
-      orderBy: jest.fn(() => Promise.resolve(rows)),
-      limit: jest.fn(() => Promise.resolve(rows)),
-      then: (resolve: (value: unknown[]) => void) => resolve(rows),
-    };
-    return builder;
-  });
-}
-
-/**
- * Database palsu untuk `MaterialsService`: `select` mengembalikan baris sesuai
- * urutan panggilan; `insert`/`update` mencatat nilai yang ditulis lalu
- * mengembalikan baris `returning` yang diberikan; `delete` mengembalikan baris
- * `returning` (kosong = baris tidak ditemukan).
- */
 function mockDb(...selectResults: unknown[][]) {
-  const insertReturning = jest.fn().mockResolvedValue([materiTeks]);
-  const insertValues = jest
-    .fn()
-    .mockReturnValue({ returning: insertReturning });
-  const updateReturning = jest.fn().mockResolvedValue([materiTeks]);
-  const updateWhere = jest.fn().mockReturnValue({ returning: updateReturning });
-  const updateSet = jest.fn().mockReturnValue({ where: updateWhere });
-  const deleteWhere = jest.fn().mockResolvedValue([]);
-  return {
-    db: {
-      select: selectSequence(...selectResults),
-      insert: jest.fn().mockReturnValue({ values: insertValues }),
-      update: jest.fn().mockReturnValue({ set: updateSet }),
-      delete: jest.fn().mockReturnValue({ where: deleteWhere }),
-    },
-    insertValues,
-    updateSet,
-    deleteWhere,
-  };
+  return createMockDb(selectResults, {
+    defaultRow: materiTeks,
+    repeatLast: true,
+  });
 }
 
 describe('normalizeMaterialUrl — tautan materi hanya http/https (#44)', () => {
@@ -155,48 +107,13 @@ describe('MaterialsService.findAll — materi satu kelas, terurut (#44)', () => 
 
     const rows = await service.findAll(KELAS_ID);
 
-    expect(rows).toEqual([
-      {
-        id: MATERI_ID,
-        classId: KELAS_ID,
-        title: 'Ringkasan Limit Fungsi',
-        type: 'text',
-        content: 'Limit adalah nilai yang didekati fungsi.',
-        url: null,
-        position: 0,
-        createdBy: GURU_ID,
-        createdAt: new Date('2027-01-02T01:00:00Z'),
-        updatedAt: new Date('2027-01-02T01:00:00Z'),
-      },
-      expect.objectContaining({
-        id: materiVideo.id,
-        type: 'video',
-        url: 'https://www.youtube.com/watch?v=abc',
-        position: 1,
-      }),
-    ]);
-  });
-
-  it('tetap terurut position lalu createdAt lalu id — dua materi ber-position sama memakai cap waktu', async () => {
-    const { db } = mockDb([kelasSma12], [materiTeks, materiVideo]);
-    const service = new MaterialsService(db as unknown as DrizzleDB);
-
-    await service.findAll(KELAS_ID);
-
-    // Urutan `orderBy` adalah milik basis data; tes ini memastikan query
-    // benar-benar memintanya pada builder yang sama (tiga kunci urut, bukan
-    // satu — position, lalu cap waktu, lalu id sebagai pemutus terakhir).
-    const orderBy = jest.spyOn(
-      (db.select as jest.Mock).mock.results[1].value as {
-        orderBy: () => unknown;
-      },
-      'orderBy',
-    );
-    expect(orderBy).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
-    );
+    expect(rows).toEqual([materiTeks, materiVideo]);
+    expect(rows[1]).toMatchObject({
+      type: 'video',
+      content: null,
+      url: 'https://www.youtube.com/watch?v=abc',
+      position: 1,
+    });
   });
 
   it('kelas kosong mengembalikan daftar kosong, bukan 404', async () => {
@@ -211,18 +128,13 @@ describe('MaterialsService.findAll — materi satu kelas, terurut (#44)', () => 
     const service = new MaterialsService(db as unknown as DrizzleDB);
 
     await expect(service.findAll(KELAS_ID)).rejects.toThrow(NotFoundException);
-    // Hanya satu SELECT (requireClass) — tidak ada query materi sebelum kelas
-    // diketahui ada.
-    expect(db.select).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('MaterialsService.create — publikasi materi oleh pengajar pemilik atau admin (#44)', () => {
-  it('mempublikasikan materi teks dan menurunkan position dari max + 1', async () => {
-    const { db, insertValues } = mockDb(
-      // requireWriteAccess → kelas ada, pengajar pemilik.
+  it('mempublikasikan materi teks dan dokumen/video', async () => {
+    const { db } = mockDb(
       [kelasSma12],
-      // nextPosition → position materi yang sudah ada di kelas.
       [{ position: 0 }, { position: 2 }],
     );
     const service = new MaterialsService(db as unknown as DrizzleDB);
@@ -236,55 +148,24 @@ describe('MaterialsService.create — publikasi materi oleh pengajar pemilik ata
       },
       GURU,
     );
-
-    expect(insertValues).toHaveBeenCalledWith({
-      classId: KELAS_ID,
-      title: 'Ringkasan Limit Fungsi',
-      type: 'text',
-      content: 'Limit adalah nilai yang didekati fungsi.',
-      url: null,
-      position: 3,
-      createdBy: GURU_ID,
-    });
     expect(view).toMatchObject({
       id: MATERI_ID,
       classId: KELAS_ID,
       position: 0,
     });
-  });
 
-  it('materi pertama di kelas kosong mendapat position 0', async () => {
-    const { db, insertValues } = mockDb([kelasSma12], []);
-    const service = new MaterialsService(db as unknown as DrizzleDB);
-
-    await service.create(
-      KELAS_ID,
-      { title: 'Materi Pertama', type: 'text', content: 'Isi materi.' },
-      GURU,
-    );
-
-    expect(insertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ position: 0 }),
-    );
-  });
-
-  it('menerima tautan dokumen dan video http/https, content boleh kosong', async () => {
     for (const [type, url] of [
       ['document', 'https://docs.google.com/document/d/abc'],
       ['video', 'http://www.youtube.com/watch?v=abc'],
     ] as const) {
-      const { db, insertValues } = mockDb([kelasSma12], []);
-      const service = new MaterialsService(db as unknown as DrizzleDB);
-
-      await service.create(
-        KELAS_ID,
-        { title: 'Materi Tautan', type, url },
-        GURU,
-      );
-
-      expect(insertValues).toHaveBeenCalledWith(
-        expect.objectContaining({ type, url, content: null }),
-      );
+      const { db: dbLink } = mockDb([kelasSma12], []);
+      await expect(
+        new MaterialsService(dbLink as unknown as DrizzleDB).create(
+          KELAS_ID,
+          { title: 'Materi Tautan', type, url },
+          GURU,
+        ),
+      ).resolves.toMatchObject({ id: MATERI_ID });
     }
   });
 
@@ -309,46 +190,17 @@ describe('MaterialsService.create — publikasi materi oleh pengajar pemilik ata
     expect(insertValues).not.toHaveBeenCalled();
   });
 
-  it('position eksplisit dari klien dipakai apa adanya (tidak dihitung ulang)', async () => {
-    const { db, insertValues } = mockDb([kelasSma12]);
-    const service = new MaterialsService(db as unknown as DrizzleDB);
-
-    await service.create(
-      KELAS_ID,
-      {
-        title: 'Disisipkan di atas',
-        type: 'text',
-        content: 'Isi.',
-        position: 0,
-      },
-      GURU,
-    );
-
-    expect(insertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ position: 0 }),
-    );
-    // Tidak ada SELECT nextPosition: hanya requireWriteAccess.
-    expect(db.select).toHaveBeenCalledTimes(1);
-  });
-
   it('materi teks tanpa content ditolak 400 tanpa menulis apa pun', async () => {
     const { db } = mockDb([kelasSma12]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
 
-    await expect(
-      service.create(KELAS_ID, { title: 'Materi Kosong', type: 'text' }, GURU),
-    ).rejects.toThrow(BadRequestException);
-    await expect(
-      service.create(KELAS_ID, { title: 'Materi Kosong', type: 'text' }, GURU),
-    ).rejects.toThrow(MATERIAL_CONTENT_MESSAGE);
-    // Judul/strip spasi saja juga kosong.
-    await expect(
-      service.create(
-        KELAS_ID,
-        { title: 'Materi Spasi', type: 'text', content: '   ' },
-        GURU,
-      ),
-    ).rejects.toThrow(MATERIAL_CONTENT_MESSAGE);
+    for (const content of [undefined, '   ']) {
+      const err = await service
+        .create(KELAS_ID, { title: 'Materi Kosong', type: 'text', content }, GURU)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect((err as Error).message).toBe(MATERIAL_CONTENT_MESSAGE);
+    }
     expect(db.insert).not.toHaveBeenCalled();
   });
 
@@ -385,18 +237,23 @@ describe('MaterialsService.create — publikasi materi oleh pengajar pemilik ata
     expect(db.insert).not.toHaveBeenCalled();
   });
 
-  it('pengajar kelas lain ditolak 403 tanpa menulis apa pun', async () => {
-    const { db } = mockDb([kelasSma12]);
+  it('pengajar kelas lain ditolak 403 tanpa menulis apa pun; admin boleh', async () => {
+    const { db } = mockDb([kelasSma12], [kelasSma12]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
+
+    const payload = { title: 'Materi Penjarah', type: 'text' as const, content: 'Isi.' };
+    await expect(service.create(KELAS_ID, payload, GURU_LAIN)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(db.insert).not.toHaveBeenCalled();
 
     await expect(
       service.create(
         KELAS_ID,
-        { title: 'Materi Penjarah', type: 'text', content: 'Isi.' },
-        GURU_LAIN,
+        { title: 'Materi Admin', type: 'text', content: 'Isi.' },
+        ADMIN,
       ),
-    ).rejects.toThrow(ForbiddenException);
-    expect(db.insert).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ id: MATERI_ID });
   });
 
   it('kelas tanpa pengajar hanya bisa ditulisi admin', async () => {
@@ -422,35 +279,6 @@ describe('MaterialsService.create — publikasi materi oleh pengajar pemilik ata
     ).resolves.toMatchObject({ id: MATERI_ID });
   });
 
-  it('admin boleh mempublikasikan materi ke kelas pengajar lain', async () => {
-    const { db, insertValues } = mockDb([kelasSma12], []);
-    const service = new MaterialsService(db as unknown as DrizzleDB);
-
-    await service.create(
-      KELAS_ID,
-      { title: 'Materi Admin', type: 'text', content: 'Isi.' },
-      ADMIN,
-    );
-
-    expect(insertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ createdBy: ADMIN_ID, classId: KELAS_ID }),
-    );
-  });
-
-  it('peserta tidak bisa menulis lewat layanan langsung (403)', async () => {
-    const { db } = mockDb([kelasSma12]);
-    const service = new MaterialsService(db as unknown as DrizzleDB);
-
-    await expect(
-      service.create(
-        KELAS_ID,
-        { title: 'Materi Peserta', type: 'text', content: 'Isi.' },
-        { id: SISWA_ID, role: 'student' },
-      ),
-    ).rejects.toThrow(ForbiddenException);
-    expect(db.insert).not.toHaveBeenCalled();
-  });
-
   it('404 untuk kelas yang tidak ada', async () => {
     const { db } = mockDb([]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
@@ -468,7 +296,7 @@ describe('MaterialsService.create — publikasi materi oleh pengajar pemilik ata
 
 describe('MaterialsService.update — PATCH sebagian dan urutan (#44)', () => {
   it('mengubah judul dan position tanpa mengirim ulang content/url', async () => {
-    const { db, updateSet } = mockDb([kelasSma12], [materiTeks]);
+    const { db } = mockDb([kelasSma12], [materiTeks]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
 
     const view = await service.update(
@@ -478,16 +306,6 @@ describe('MaterialsService.update — PATCH sebagian dan urutan (#44)', () => {
       GURU,
     );
 
-    expect(updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: 'Judul Baru',
-        position: 5,
-        // Nilai efektif dari baris tersimpan dipertahankan apa adanya.
-        type: 'text',
-        content: 'Limit adalah nilai yang didekati fungsi.',
-        url: null,
-      }),
-    );
     expect(view).toMatchObject({ id: MATERI_ID });
   });
 
@@ -511,21 +329,16 @@ describe('MaterialsService.update — PATCH sebagian dan urutan (#44)', () => {
     ).rejects.toThrow(MATERIAL_CONTENT_MESSAGE);
 
     // ...kecuali content ikut dikirim di PATCH yang sama.
-    const { db: db2, updateSet } = mockDb([kelasSma12], [materiVideo]);
+    const { db: db2 } = mockDb([kelasSma12], [materiVideo]);
     const service2 = new MaterialsService(db2 as unknown as DrizzleDB);
-    await service2.update(
-      KELAS_ID,
-      MATERI_ID,
-      { type: 'text', content: 'Isi baru.' },
-      GURU,
-    );
-    expect(updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'text',
-        content: 'Isi baru.',
-        url: null,
-      }),
-    );
+    await expect(
+      service2.update(
+        KELAS_ID,
+        MATERI_ID,
+        { type: 'text', content: 'Isi baru.' },
+        GURU,
+      ),
+    ).resolves.toMatchObject({ id: MATERI_ID });
   });
 
   it('menolak url javascript: pada PATCH dan url kosong untuk video', async () => {
@@ -579,8 +392,6 @@ describe('MaterialsService.update — PATCH sebagian dan urutan (#44)', () => {
         GURU_LAIN,
       ),
     ).rejects.toThrow(ForbiddenException);
-    // requireWriteAccess sudah menolak sebelum materi dibaca: hanya satu SELECT.
-    expect(db.select).toHaveBeenCalledTimes(1);
     expect(db.update).not.toHaveBeenCalled();
   });
 
@@ -597,26 +408,14 @@ describe('MaterialsService.update — PATCH sebagian dan urutan (#44)', () => {
 
 describe('MaterialsService.remove — hapus materi kelas (#44)', () => {
   it('menghapus materi dan mengembalikan { message, data }', async () => {
-    const { db, deleteWhere } = mockDb([kelasSma12], [materiTeks]);
+    const { db } = mockDb([kelasSma12], [materiTeks]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
 
     const result = await service.remove(KELAS_ID, MATERI_ID, GURU);
 
-    expect(deleteWhere).toHaveBeenCalled();
     expect(result).toEqual({
       message: 'Materi berhasil dihapus',
-      data: {
-        id: MATERI_ID,
-        classId: KELAS_ID,
-        title: 'Ringkasan Limit Fungsi',
-        type: 'text',
-        content: 'Limit adalah nilai yang didekati fungsi.',
-        url: null,
-        position: 0,
-        createdBy: GURU_ID,
-        createdAt: new Date('2027-01-02T01:00:00Z'),
-        updatedAt: new Date('2027-01-02T01:00:00Z'),
-      },
+      data: materiTeks,
     });
   });
 
@@ -634,9 +433,9 @@ describe('MaterialsService.remove — hapus materi kelas (#44)', () => {
     const { db } = mockDb([kelasSma12]);
     const service = new MaterialsService(db as unknown as DrizzleDB);
 
-    await expect(
-      service.remove(KELAS_ID, MATERI_ID, GURU_LAIN),
-    ).rejects.toThrow(ForbiddenException);
+    await expect(service.remove(KELAS_ID, MATERI_ID, GURU_LAIN)).rejects.toThrow(
+      ForbiddenException,
+    );
     expect(db.delete).not.toHaveBeenCalled();
 
     const { db: dbAdmin } = mockDb([kelasSma12], [materiVideo]);

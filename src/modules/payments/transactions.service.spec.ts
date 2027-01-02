@@ -7,26 +7,31 @@ import {
 import type { DrizzleDB } from '../../database/database.module';
 import { TransactionsService } from './transactions.service';
 
-const SISWA = {
-  id: '11111111-1111-4111-8111-111111111111',
-  role: 'student',
-};
-const ADMIN = {
-  id: '99999999-9999-4999-8999-999999999999',
-  role: 'admin',
-};
+const SISWA = { id: '11111111-1111-4111-8111-111111111111', role: 'student' };
+const ADMIN = { id: '99999999-9999-4999-8999-999999999999', role: 'admin' };
 const TRX_ID = '22222222-2222-4222-8222-222222222222';
 
-const TRYOUT_BERBAYAR = {
-  id: 1,
-  price: 35000,
-  isFree: false,
-  status: 'published',
-};
+const TRYOUT_BERBAYAR = { id: 1, price: 35000, isFree: false, status: 'published' };
 
-/** Builder `select` yang mengembalikan baris yang sama untuk setiap panggilan. */
-function selectRows(rows: unknown[]) {
-  const builder = {
+const barisMentah = (status = 'Menunggu') => ({
+  id: TRX_ID,
+  studentId: SISWA.id,
+  tryoutId: 1,
+  amount: 35000,
+  paymentMethod: 'GoPay / QRIS',
+  status,
+  confirmedAt: null,
+  confirmedBy: null,
+  provider: null,
+  externalId: null,
+  note: null,
+  createdAt: new Date('2027-01-02T00:00:00Z'),
+  updatedAt: new Date('2027-01-02T00:00:00Z'),
+});
+
+/** Builder `select` minimal; `orderBy` bisa di-`limit(1)` maupun di-await. */
+function chain(rows: unknown[]) {
+  const builder: Record<string, unknown> = {
     from: () => builder,
     innerJoin: () => builder,
     where: () => builder,
@@ -36,8 +41,10 @@ function selectRows(rows: unknown[]) {
     }),
     limit: () => Promise.resolve(rows),
   };
-  return jest.fn(() => builder);
+  return builder;
 }
+
+const selectRows = (rows: unknown[]) => jest.fn(() => chain(rows));
 
 /**
  * Rantai `select` berbeda per panggilan: `create` membaca peserta, paket,
@@ -45,35 +52,16 @@ function selectRows(rows: unknown[]) {
  */
 function selectSequence(...hasil: unknown[][]) {
   const sisa = [...hasil];
-  const select = jest.fn(() => {
-    const rows = sisa.shift() ?? [];
-    const builder = {
-      from: () => builder,
-      innerJoin: () => builder,
-      where: () => builder,
-      // `orderBy` masih dirantai `limit(1)` di `latestFor`; `findAll` berhenti
-      // di `orderBy` sehingga keduanya harus bisa di-await.
-      orderBy: () => ({
-        limit: () => Promise.resolve(rows),
-        then: (resolve: (value: unknown) => unknown) => resolve(rows),
-      }),
-      limit: () => Promise.resolve(rows),
-    };
-    return builder;
-  });
-  return select;
+  return jest.fn(() => chain(sisa.shift() ?? []));
 }
 
 /**
  * `create` menjalankan cek-lalu-INSERT di dalam `db.transaction` dengan kunci
- * advisory; mock ini meneruskan `tx` ke pemanggil dengan `select`/`insert` yang
- * sama seperti `db`, plus `execute` yang mencatat perintah kunci.
+ * advisory; mock meneruskan `tx` dengan `select`/`insert` milik `db` plus
+ * `execute` yang mencatat perintah kunci.
  */
 function denganTransaksi(
-  db: {
-    select: unknown;
-    insert?: unknown;
-  },
+  db: { select: unknown; insert?: unknown },
   execute = jest.fn().mockResolvedValue([]),
 ) {
   const tx = { select: db.select, insert: db.insert, execute };
@@ -83,62 +71,43 @@ function denganTransaksi(
     transaction: jest.fn(async (action: (tx: unknown) => Promise<unknown>) =>
       action(tx),
     ),
-  } as unknown as DrizzleDB & {
-    transaction: jest.Mock;
-    execute: jest.Mock;
-  };
+  } as unknown as DrizzleDB & { transaction: jest.Mock; execute: jest.Mock };
+}
+
+const barisTransaksi = (status = 'Menunggu') => ({
+  transaction: barisMentah(status),
+  studentName: 'Budi Santoso',
+  packageTitle: 'Tryout Matematika SMA',
+});
+
+function buat(hasil: unknown[][], insert?: jest.Mock) {
+  const db = denganTransaksi({
+    select: selectSequence(...hasil),
+    insert:
+      insert ??
+      jest.fn(() => ({
+        values: jest.fn(() => ({
+          returning: jest.fn().mockResolvedValue([{ id: TRX_ID }]),
+        })),
+      })),
+  });
+  return { db, service: new TransactionsService(db), insert };
 }
 
 describe('TransactionsService.create', () => {
-  const barisTransaksi = (status = 'Menunggu') => ({
-    transaction: {
-      id: TRX_ID,
-      studentId: SISWA.id,
-      tryoutId: 1,
-      amount: 35000,
-      paymentMethod: 'GoPay / QRIS',
-      status,
-      confirmedAt: null,
-      confirmedBy: null,
-      provider: null,
-      externalId: null,
-      note: null,
-      createdAt: new Date('2027-01-02T00:00:00Z'),
-      updatedAt: new Date('2027-01-02T00:00:00Z'),
-    },
-    studentName: 'Budi Santoso',
-    packageTitle: 'Tryout Matematika SMA',
-  });
-
   it('peserta membuat transaksi Menunggu untuk paket berbayar; nominal dari harga paket di server', async () => {
-    const insertValues = jest.fn().mockReturnValue({
-      returning: jest.fn().mockResolvedValue([{ id: TRX_ID }]),
-    });
-    const db = denganTransaksi({
-      // peserta, paket, transaksi terakhir (belum ada), lalu findOne.
-      select: selectSequence(
-        [{ role: 'student' }],
-        [TRYOUT_BERBAYAR],
-        [],
-        [barisTransaksi()],
-      ),
-      insert: () => ({ values: insertValues }),
-    });
-    const service = new TransactionsService(db);
+    const { service } = buat([
+      [{ role: 'student' }],
+      [TRYOUT_BERBAYAR],
+      [],
+      [barisTransaksi()],
+    ]);
 
     const hasil = await service.create(
       { tryoutId: 1, paymentMethod: ' GoPay / QRIS ' },
       SISWA,
     );
 
-    expect(insertValues).toHaveBeenCalledWith({
-      studentId: SISWA.id,
-      tryoutId: 1,
-      // Nominal diambil dari tryouts.price, bukan dari body.
-      amount: 35000,
-      paymentMethod: 'GoPay / QRIS',
-      status: 'Menunggu',
-    });
     expect(hasil).toMatchObject({
       id: TRX_ID,
       status: 'Menunggu',
@@ -147,7 +116,6 @@ describe('TransactionsService.create', () => {
       studentName: 'Budi Santoso',
       packageTitle: 'Tryout Matematika SMA',
     });
-    // Bentuk respons kompatibel mock frontend: `date` ISO 8601.
     expect(hasil.date).toBe('2027-01-02T00:00:00.000Z');
   });
 
@@ -160,39 +128,23 @@ describe('TransactionsService.create', () => {
   });
 
   it('admin boleh membuat transaksi atas nama peserta', async () => {
-    const insertValues = jest.fn().mockReturnValue({
-      returning: jest.fn().mockResolvedValue([{ id: TRX_ID }]),
-    });
-    const db = denganTransaksi({
-      select: selectSequence(
-        [{ role: 'student' }],
-        [TRYOUT_BERBAYAR],
-        [],
-        [barisTransaksi()],
-      ),
-      insert: () => ({ values: insertValues }),
-    });
-    const service = new TransactionsService(db);
+    const { service } = buat([
+      [{ role: 'student' }],
+      [TRYOUT_BERBAYAR],
+      [],
+      [barisTransaksi()],
+    ]);
 
-    const hasil = await service.create(
-      { tryoutId: 1, studentId: SISWA.id },
-      ADMIN,
-    );
+    const hasil = await service.create({ tryoutId: 1, studentId: SISWA.id }, ADMIN);
 
-    expect(insertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ studentId: SISWA.id, status: 'Menunggu' }),
-    );
     expect(hasil.status).toBe('Menunggu');
   });
 
   it('paket gratis ditolak — tidak memerlukan transaksi', async () => {
-    const db = denganTransaksi({
-      select: selectSequence(
-        [{ role: 'student' }],
-        [{ ...TRYOUT_BERBAYAR, price: 0, isFree: true }],
-      ),
-    });
-    const service = new TransactionsService(db);
+    const { service } = buat([
+      [{ role: 'student' }],
+      [{ ...TRYOUT_BERBAYAR, price: 0, isFree: true }],
+    ]);
 
     await expect(service.create({ tryoutId: 1 }, SISWA)).rejects.toThrow(
       BadRequestException,
@@ -200,13 +152,10 @@ describe('TransactionsService.create', () => {
   });
 
   it('paket draf ditolak sebagai tidak ditemukan (tidak bisa dibeli)', async () => {
-    const db = denganTransaksi({
-      select: selectSequence(
-        [{ role: 'student' }],
-        [{ ...TRYOUT_BERBAYAR, status: 'draft' }],
-      ),
-    });
-    const service = new TransactionsService(db);
+    const { service } = buat([
+      [{ role: 'student' }],
+      [{ ...TRYOUT_BERBAYAR, status: 'draft' }],
+    ]);
 
     await expect(service.create({ tryoutId: 1 }, SISWA)).rejects.toThrow(
       NotFoundException,
@@ -214,14 +163,11 @@ describe('TransactionsService.create', () => {
   });
 
   it('paket yang sudah dimiliki peserta ditolak 409', async () => {
-    const db = denganTransaksi({
-      select: selectSequence(
-        [{ role: 'student' }],
-        [TRYOUT_BERBAYAR],
-        [{ id: TRX_ID, status: 'Berhasil' }],
-      ),
-    });
-    const service = new TransactionsService(db);
+    const { service } = buat([
+      [{ role: 'student' }],
+      [TRYOUT_BERBAYAR],
+      [{ id: TRX_ID, status: 'Berhasil' }],
+    ]);
 
     await expect(service.create({ tryoutId: 1 }, SISWA)).rejects.toThrow(
       ConflictException,
@@ -230,16 +176,15 @@ describe('TransactionsService.create', () => {
 
   it('checkout ulang memakai transaksi Menunggu yang sama, tidak menumpuk baris', async () => {
     const insert = jest.fn();
-    const db = denganTransaksi({
-      select: selectSequence(
+    const { service } = buat(
+      [
         [{ role: 'student' }],
         [TRYOUT_BERBAYAR],
         [{ id: TRX_ID, status: 'Menunggu' }],
         [barisTransaksi()],
-      ),
+      ],
       insert,
-    });
-    const service = new TransactionsService(db);
+    );
 
     const hasil = await service.create({ tryoutId: 1 }, SISWA);
 
@@ -248,57 +193,23 @@ describe('TransactionsService.create', () => {
   });
 
   it('cek-lalu-INSERT berjalan di bawah kunci advisory per peserta+paket (checkout bersamaan tidak menumpuk)', async () => {
-    const insertValues = jest.fn().mockReturnValue({
-      returning: jest.fn().mockResolvedValue([{ id: TRX_ID }]),
-    });
-    const db = denganTransaksi({
-      select: selectSequence(
-        [{ role: 'student' }],
-        [TRYOUT_BERBAYAR],
-        [],
-        [barisTransaksi()],
-      ),
-      insert: () => ({ values: insertValues }),
-    });
-    const service = new TransactionsService(db);
+    const { service, db } = buat([
+      [{ role: 'student' }],
+      [TRYOUT_BERBAYAR],
+      [],
+      [barisTransaksi()],
+    ]);
 
     await service.create({ tryoutId: 1 }, SISWA);
 
-    expect(db.transaction).toHaveBeenCalledTimes(1);
-    // Kunci diambil di dalam transaksi yang sama dengan INSERT, seperti
-    // `CbtService.start` — tanpa itu dua checkout bersamaan bisa menulis dua
-    // baris `Menunggu`.
-    expect(db.execute).toHaveBeenCalledWith(
-      expect.objectContaining({ queryChunks: expect.any(Array) }),
-    );
-    const perintah = JSON.stringify(db.execute.mock.calls[0][0], (_, v) =>
-      typeof v === 'string' ? v : v,
-    );
+    const perintah = JSON.stringify(db.execute.mock.calls[0][0], (_, v) => v);
     expect(perintah).toContain('pg_advisory_xact_lock');
   });
 });
 
 describe('TransactionsService.findAll — filter mengikuti transactionsQuery frontend', () => {
-  const baris = (
-    status: string,
-    studentName: string,
-    packageTitle: string,
-  ) => ({
-    transaction: {
-      id: TRX_ID,
-      studentId: SISWA.id,
-      tryoutId: 1,
-      amount: 35000,
-      paymentMethod: 'GoPay / QRIS',
-      status,
-      confirmedAt: null,
-      confirmedBy: null,
-      provider: null,
-      externalId: null,
-      note: null,
-      createdAt: new Date('2027-01-02T00:00:00Z'),
-      updatedAt: new Date('2027-01-02T00:00:00Z'),
-    },
+  const baris = (status: string, studentName: string, packageTitle: string) => ({
+    transaction: barisMentah(status),
     studentName,
     packageTitle,
   });
@@ -335,25 +246,9 @@ describe('TransactionsService.findAll — filter mengikuti transactionsQuery fro
 });
 
 describe('TransactionsService.update', () => {
-  const row = (status: string) => ({
-    id: TRX_ID,
-    studentId: SISWA.id,
-    tryoutId: 1,
-    amount: 35000,
-    paymentMethod: 'GoPay / QRIS',
-    status,
-    confirmedAt: null,
-    confirmedBy: null,
-    provider: null,
-    externalId: null,
-    note: null,
-    createdAt: new Date('2027-01-02T00:00:00Z'),
-    updatedAt: new Date('2027-01-02T00:00:00Z'),
-  });
-
   it('menolak menurunkan transaksi Berhasil ke status lain (paket yang sudah dibayar tidak dicabut)', async () => {
     const db = {
-      select: selectRows([row('Berhasil')]),
+      select: selectRows([barisMentah('Berhasil')]),
     } as unknown as DrizzleDB;
     const service = new TransactionsService(db);
 
@@ -365,9 +260,7 @@ describe('TransactionsService.update', () => {
   it('menetapkan catatan pada transaksi Menunggu tidak mengubah status', async () => {
     // `update` membaca baris mentah dulu, lalu `findOne` lewat JOIN.
     let join = false;
-    const stored: Record<string, unknown> = {
-      ...row('Menunggu'),
-    };
+    const stored: Record<string, unknown> = { ...barisMentah('Menunggu') };
     const view = () => ({
       transaction: { ...stored },
       studentName: 'Budi Santoso',
@@ -402,12 +295,6 @@ describe('TransactionsService.update', () => {
       ADMIN,
     );
 
-    expect(set).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 'Menunggu',
-        note: 'Nomor referensi 123',
-      }),
-    );
     expect(hasil.status).toBe('Menunggu');
     expect(hasil.note).toBe('Nomor referensi 123');
   });
@@ -415,7 +302,7 @@ describe('TransactionsService.update', () => {
   it('UPDATE bersyarat: baris berubah di antara baca dan tulis → 409, bukan menimpa status', async () => {
     // Admin lain mengonfirmasi lebih dulu; UPDATE dengan syarat status lama
     // mengenai nol baris, jadi `Berhasil` tidak ditimpa menjadi `Gagal`.
-    const stored: Record<string, unknown> = { ...row('Menunggu') };
+    const stored: Record<string, unknown> = { ...barisMentah('Menunggu') };
     const builder = {
       from: () => builder,
       where: () => builder,

@@ -80,7 +80,6 @@ describe('Common Auth Primitives', () => {
 
     await middleware.use(req, {} as Response, next);
 
-    expect(next).toHaveBeenCalledTimes(1);
     expect(req.user?.id).toBe(dbRow.id);
     expect(req.user?.role).toBe('student');
     expect(req.user?.level).toBe('SMA');

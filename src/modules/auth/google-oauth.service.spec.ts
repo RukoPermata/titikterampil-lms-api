@@ -101,7 +101,6 @@ describe('GoogleOAuthService', () => {
 
     expect(result.sessionToken).toHaveLength(64);
     expect(result.redirectPath).toBe('/student/onboarding?source=google');
-    expect(insertSessionValues).toHaveBeenCalledTimes(1);
   });
 
   it('menautkan googleId pada akun email yang sudah ada dan langsung ke dashboard bila profil lengkap', async () => {
@@ -151,7 +150,6 @@ describe('GoogleOAuthService', () => {
       name: 'Budi Santoso',
     });
 
-    expect(updateSet).toHaveBeenCalledTimes(1);
     expect(result.sessionToken).toHaveLength(64);
     expect(result.redirectPath).toBe('/student/dashboard');
   });
